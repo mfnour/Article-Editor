@@ -26,13 +26,19 @@ function entryIssues(raw: string, style: CitationStyle): Issue[] {
 export function evaluateCitations(text: string, style: CitationStyle, options: {requireSectionHeading?: boolean} = {}) {
   const heading = referenceHeading.exec(text);
   const section = heading ? text.slice(heading.index + heading[0].length) : options.requireSectionHeading ? '' : text;
-  const lines = section.split(/\r?\n/).map(s => s.trim()).filter(s => !/^#{1,6}\s/.test(s));
+  const lines = section.split(/\r?\n/).map(s => s.trim());
   const rawEntries: string[] = [];
+  const numeric = style === 'ieee' || style === 'vancouver';
+  let afterBlank = true;
   for (const line of lines) {
-    if (!line || /^[-*_]{3,}$/.test(line)) continue;
-    if ((style === 'ieee' || style === 'vancouver') && !numbered.test(asciiDigits(line)) && rawEntries.length) {
-      rawEntries[rawEntries.length - 1] += ` ${line}`;
-    } else rawEntries.push(line);
+    if (!line || /^[-*_]{3,}$/.test(line)) { afterBlank = true; continue; }
+    if (/^#{1,6}\s/.test(line)) break;
+    const startsNew = numbered.test(asciiDigits(line));
+    const hasYear = year.test(asciiDigits(line));
+    if (!rawEntries.length || startsNew || (!numeric && afterBlank && hasYear)) rawEntries.push(line);
+    else if (!numeric && hasYear && /^[\p{L}\p{M}]/u.test(line) && /[.!؟]$/.test(rawEntries[rawEntries.length-1])) rawEntries.push(line);
+    else rawEntries[rawEntries.length - 1] += ` ${line}`;
+    afterBlank = false;
   }
   const entries: Entry[] = rawEntries.map((raw,i) => {
     const issues = entryIssues(raw, style);
@@ -61,24 +67,32 @@ export function evaluateCitations(text: string, style: CitationStyle, options: {
   }
   const listed = new Set(entries.map((e,i)=> Number(numbered.exec(asciiDigits(e.raw))?.[1] || numbered.exec(asciiDigits(e.raw))?.[2]) || i+1));
   const missingReferences = [...cited].filter(n=>!listed.has(n)).map(String);
+  const matched = new Set<number>();
+  const uncertainMatches: string[] = [];
+  const uncertainEntries = new Set<number>();
   if (body && ['apa','harvard','chicago'].includes(style)) {
-    const normalize = (value: string) => asciiDigits(value).replaceAll('ي','ی').replaceAll('ك','ک').toLowerCase();
+    const normalize = (value: string) => asciiDigits(value).replaceAll('ي','ی').replaceAll('ك','ک').toLocaleLowerCase().replace(/\s+/g,' ');
     const bibliography = entries.map(e => normalize(e.raw));
-    const citations = normalize(body).matchAll(/\(([^()]{1,160})\)/gu);
-    for (const match of citations) for (const part of match[1].split(/[;؛]/)) {
+    for (const match of normalize(body).matchAll(/\(([^()]{1,160})\)/gu)) for (const part of match[1].split(/[;؛]/)) {
       const date = year.exec(part)?.[0];
       const author = part.trim().match(/^[\p{L}\p{M}‌-]+/u)?.[0];
       if (!date || !author) continue;
-      if (!bibliography.some(e => e.includes(author) && e.includes(date))) {
-        const label = author + ' ' + date;
-        if (!missingReferences.includes(label)) missingReferences.push(label);
-      }
+      const candidates = bibliography.flatMap((e,i) => {
+        const lead = e.replace(numbered,'').split(/[,.،]/)[0].trim();
+        return (lead.startsWith(author) && e.includes(date)) ? [i] : [];
+      });
+      const label = `${author} ${date}`;
+      if (candidates.length === 1) matched.add(candidates[0]);
+      else if (candidates.length > 1) { uncertainMatches.push(label); candidates.forEach(i => uncertainEntries.add(i)); }
+      else if (!missingReferences.includes(label)) missingReferences.push(label);
     }
   }
-  const uncitedReferences = cited.size ? [...listed].filter(n=>!cited.has(n)) : [];
+  const uncitedReferences = body.trim()
+    ? entries.filter((entry,i) => numeric ? !cited.has(Number(numbered.exec(asciiDigits(entry.raw))?.[1] || numbered.exec(asciiDigits(entry.raw))?.[2]) || i+1) : !matched.has(i) && !uncertainEntries.has(i)).map(e => e.index)
+    : [];
   return { entries, totalCount:entries.length, validCount:entries.filter(e=>e.status==='valid').length,
     warningCount:entries.filter(e=>e.status==='warning').length,errorCount:entries.filter(e=>e.status==='error').length,
-    orderingIssues,missingReferences,uncitedReferences };
+    orderingIssues,missingReferences,uncitedReferences,uncertainMatches };
 }
 
 export function importBibliography(text: string, extension: string, style: CitationStyle): string {

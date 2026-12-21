@@ -28,7 +28,7 @@ const headingText = (s: string) => s.trim().replace(/^#{1,6}\s*/, '').replace(/^
   .replace(/[:：]+$/, '').trim().replaceAll('ي','ی').replaceAll('ك','ک').toLowerCase();
 
 export function checkJournalCompliance(text: string, journal?: JournalProfile) {
-  const headings = new Set(text.split(/\r?\n/).map(headingText));
+  const headings = new Set(text.split(/\r?\n/).filter(line => /^\s*(?:#{1,6}\s+|[۰-۹0-9]+[.)]\s+)/u.test(line)).map(headingText));
   const coveredSections = (journal?.sections ?? []).filter(name => headings.has(headingText(name)));
   const wordCount = (text.match(/[\p{L}\p{N}]+(?:[\u200c'-][\p{L}\p{N}]+)*/gu) ?? []).length;
   const wordLimit = journal?.wordLimit ?? 0;

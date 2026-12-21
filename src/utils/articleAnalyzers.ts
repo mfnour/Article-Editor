@@ -3,7 +3,7 @@ import type { JournalProfile } from '../types';
 
 const wordList = (text: string) => text.match(/[\p{L}\p{N}]+(?:[\u200c'-][\p{L}\p{N}]+)*/gu) || [];
 const count = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].length;
-const hits = (text: string, terms: string[]) => terms.map(term => ({ term, count: text.toLowerCase().split(term.toLowerCase()).length - 1 })).filter(item => item.count > 0);
+const hits = (text: string, terms: string[]) => terms.map(term => { const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); const matches = [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{M}])${escaped}(?![\\p{L}\\p{M}])`, 'giu'))]; return {term, count: matches.length, samples: matches.slice(0,3).map(m => text.slice(Math.max(0,m.index-35),Math.min(text.length,m.index+term.length+35)).trim())}; }).filter(item => item.count > 0);
 const sectionPattern = /^\s{0,3}#{0,3}\s*(?:چکیده|abstract)\s*[:：]?\s*$/im;
 const keywordPattern = /^\s{0,3}#{0,3}\s*(?:کلید\s*واژه(?:‌?ها)?|keywords?)\s*[:：]\s*(.*)$/im;
 
@@ -26,7 +26,13 @@ export function analyzeReadabilityAndTone(text: string) {
 export function analyzeAbstractAndKeywords(text: string, wordLimit: number) {
   const heading = sectionPattern.exec(text);
   const after = heading ? text.slice(heading.index + heading[0].length) : '';
-  const abstract = after.split(/\n\s*(?:#{1,3}\s*|کلید\s*واژه|Keywords?|مقدمه|Introduction)/i)[0].trim();
+  const abstractLines: string[] = [];
+  for (const line of after.split(/\r?\n/)) {
+    if (/^\s*(?:#{1,6}\s*)?(?:کلید\s*واژه(?:‌?ها)?|keywords?)\s*[:：]/iu.test(line) || /^\s*(?:#{1,6}\s*)?(?:مقدمه|introduction|روش(?:\s*شناسی)?|methods?|منابع|references)\s*[:：]?\s*$/iu.test(line)) break;
+    if (/^\s*#{1,6}\s+/.test(line)) break;
+    abstractLines.push(line);
+  }
+  const abstract = abstractLines.join(' ').trim();
   const keywordLine = keywordPattern.exec(text)?.[1] || '';
   const keywords = keywordLine.split(/[,،؛;]/).map(s => s.trim()).filter(Boolean);
   const wordCount = wordList(abstract).length;
@@ -53,7 +59,7 @@ export function analyzeWordStatsAndRepetition(text: string) {
 export function analyzeClaimsAndPlaceholders(text: string) {
   const absoluteClaims = hits(text, ['همیشه', 'هرگز', 'قطعاً', 'بدون شک', 'ثابت می‌کند', '100%', 'always', 'never', 'proves']);
   const placeholders = [...new Set(text.match(/\[(?:TODO|TBD|REF|CITATION|نیازمند منبع|منبع)\]|\b(?:TODO|TBD|FIXME)\b|\{\{[^}]+\}\}/giu) || [])];
-  const statisticalMentions = hits(text, ['p <', 'p =', 'CI', 'SD', 'AUC', 'n=']).map(({term,count})=>({pattern:term,count}));
+  const statisticalMentions = hits(text, ['p <', 'p =', 'CI', 'SD', 'AUC', 'n=']).map(({term,count,samples})=>({pattern:term,count,samples}));
   const figureTableRefs = count(text, /(?:شکل|جدول|Figure|Table)\s*\p{N}+/giu);
   return { absoluteClaims, placeholders, statisticalMentions, figureTableRefs };
 }
@@ -86,7 +92,7 @@ export function evaluateSubmissionChecklist(text: string, journal?: JournalProfi
   const sections = journal?.sections || [];
   const covered = checkJournalCompliance(text, journal).coveredSections;
   const items = [
-    {id:'title',label:'عنوان مقاله',passed:/^\s*(?:#{1,2}\s+)?[^\n]{8,160}\n/u.test(text),note:'عنوان روشن در ابتدای متن'},
+    {id:'title',label:'عنوان مقاله',passed:(() => { const first = text.trim().split(/\r?\n/)[0]?.replace(/^#{1,2}\s+/,'').trim() || ''; return first.length >= 8 && first.length <= 160 && !/^(?:چکیده|abstract|مقدمه|introduction)$/i.test(first); })(),note:'عنوان روشن در ابتدای متن'},
     {id:'abstract',label:'چکیده',passed:abstract.found && !abstract.isOverLimit,note:'چکیده موجود و در محدوده مجله'},
     {id:'keywords',label:'کلیدواژه‌ها',passed:abstract.keywordCount >= 3 && abstract.keywordCount <= 8,note:'بین ۳ تا ۸ کلیدواژه'},
     {id:'references',label:'فهرست منابع',passed:/^\s*#{0,3}\s*(?:منابع|References)\s*$/im.test(text),note:'بخش منابع با عنوان مشخص'},

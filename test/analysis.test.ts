@@ -57,3 +57,30 @@ test('BibTeX and RIS imports produce reviewable references', () => {
   assert.equal(evaluateCitations(importBibliography(bib,'.bib','ieee'),'ieee').totalCount,1);
   assert.equal(evaluateCitations(importBibliography(ris,'.ris','apa'),'apa').totalCount,1);
 });
+
+test('author-year citations match only leading author and report unused entries', () => {
+  const text = 'پژوهش (Smith, 2024) و (Jones, 2021).\n\n## References\nSmith, A. (2024). Evidence in research. Journal X.\nBrown, B. (2022). Other evidence. Journal Y.';
+  const report = evaluateCitations(text, 'apa', {requireSectionHeading:true});
+  assert.deepEqual(report.missingReferences, ['jones 2021']);
+  assert.deepEqual(report.uncitedReferences, [2]);
+});
+
+test('reference continuation and non-heading section words are handled conservatively', () => {
+  const text = '# A Useful Research Article\n\n## Abstract\nThe introduction to the topic gives background. We used data and report results.\n\nKeywords: study, data, methods\n\n## References\n[1] A. Author, A Useful Study, 2024.\nJournal X, volume 2.\n[2] B. Author, Another Study, 2023.';
+  const report = evaluateCitations(text, 'ieee', {requireSectionHeading:true});
+  assert.equal(report.totalCount, 2);
+  assert.match(report.entries[0].raw, /Journal X/);
+  assert.ok(analyzeAbstractAndKeywords(text, 100).wordCount > 10);
+});
+
+
+test('no in-text citations reports all listed references as unused', () => {
+  const report = evaluateCitations('متن بدون ارجاع\n\n## منابع\n[1] A. Author, Article Title, 2024.\n[2] B. Author, Another Title, 2023.', 'ieee');
+  assert.deepEqual(report.uncitedReferences, [1,2]);
+});
+
+test('ambiguous author-year matches remain reviewable rather than falsely unused', () => {
+  const report = evaluateCitations('متن (Smith, 2024).\n\n## References\nSmith, A. (2024). First Study. Journal A.\nSmith, B. (2024). Second Study. Journal B.', 'apa');
+  assert.deepEqual(report.uncertainMatches, ['smith 2024']);
+  assert.deepEqual(report.uncitedReferences, []);
+});

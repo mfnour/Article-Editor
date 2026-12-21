@@ -84,6 +84,7 @@ export function CitationEvaluatorPanel({
     if (report.orderingIssues.length > 0) {
       lines.push('', 'ایرادات ترتیب:', ...report.orderingIssues.map((o) => `- ${o}`));
     }
+    if (report.uncertainMatches.length > 0) lines.push('', `تطبیق‌های مبهم: ${report.uncertainMatches.join('، ')}`);
     if (report.missingReferences.length > 0) {
       lines.push('', `ارجاعات درون‌متنی بدون مدخل: ${report.missingReferences.join('، ')}`);
     }
@@ -252,7 +253,7 @@ export function CitationEvaluatorPanel({
           {/* Ordering & In-text Cross-check notices */}
           {(report.orderingIssues.length > 0 ||
             report.missingReferences.length > 0 ||
-            report.uncitedReferences.length > 0) && (
+            report.uncitedReferences.length > 0 || report.uncertainMatches.length > 0) && (
             <div className="rounded-xl border border-[#E5E0F0] bg-[#FAF8FE] px-4 py-3 text-[12.5px] leading-6 text-[#4A435F] dark:border-[#2C273F] dark:bg-[#191625] dark:text-[#D1CBE3]">
               <div className="mb-1 font-semibold text-[#1A1626] dark:text-[#F4F2FA]">
                 بررسی ترتیب و تطبیق ارجاعات درون‌متنی
@@ -264,6 +265,9 @@ export function CitationEvaluatorPanel({
                     <span>{msg}</span>
                   </li>
                 ))}
+                {report.uncertainMatches.length > 0 && (
+                  <li className="text-amber-700 dark:text-amber-400">ارجاع‌های با چند مدخل احتمالی؛ نیازمند بازبینی: {report.uncertainMatches.join('، ')}</li>
+                )}
                 {report.missingReferences.length > 0 && (
                   <li className="flex items-start gap-2">
                     <XCircle className="mt-1 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />

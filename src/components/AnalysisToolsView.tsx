@@ -466,7 +466,7 @@ export function AnalysisToolsView({
                             {h.term}
                           </span>
                           <span className="text-[#78708D] tabular-nums dark:text-[#9D95B4]">
-                            {formatPersianNumber(h.count)} بار
+                            {formatPersianNumber(h.count)} بار · {h.samples[0]}
                           </span>
                         </li>
                       ))}
@@ -694,7 +694,7 @@ export function AnalysisToolsView({
                           {c.term}
                         </span>
                         <span className="tabular-nums text-[#78708D] dark:text-[#9D95B4]">
-                          {formatPersianNumber(c.count)} بار
+                          {formatPersianNumber(c.count)} بار · {c.samples[0]}
                         </span>
                       </li>
                     ))}
