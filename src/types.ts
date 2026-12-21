@@ -13,7 +13,7 @@ export interface SkillFile { id: string; name: string; filename: string; content
 export interface Library { id: string; name: string; categories: Array<{id: string; name: string}>; defaultJournalId?: string; defaultFormatId?: string; defaultLevelId?: string; [key: string]: any; }
 export interface UsageLogEntry { id: string; timestamp: string; chatId: string; chatTitle: string; modelId: string; inputTokens: number; outputTokens: number; quotaUnits: number; }
 export interface UsageSettings { dailyTokenLimit: number; dailyMessageLimit: number; [key: string]: any; }
-export interface StoredAppState { chats: ChatSession[]; activeChatId: string | null; libraries: Library[]; journals: JournalProfile[]; formats: ArticleFormatProfile[]; levels: AcademicLevelProfile[]; articleTypes: ArticleTypeProfile[]; skills: SkillFile[]; usageLogs: UsageLogEntry[]; usageSettings: UsageSettings; theme: 'light' | 'dark'; }
+export interface StoredAppState { catalogVersion?: number; chats: ChatSession[]; activeChatId: string | null; libraries: Library[]; journals: JournalProfile[]; formats: ArticleFormatProfile[]; levels: AcademicLevelProfile[]; articleTypes: ArticleTypeProfile[]; skills: SkillFile[]; usageLogs: UsageLogEntry[]; usageSettings: UsageSettings; theme: 'light' | 'dark'; }
 
 export interface ServerUsage {
   day: string;

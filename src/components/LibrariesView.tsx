@@ -36,6 +36,8 @@ export function LibrariesView({
   onStartChatInLibrary,
   onOpenChat,
 }: LibrariesViewProps) {
+  const [search, setSearch] = useState('');
+  const filteredLibraries = libraries.filter(lib => [lib.name,lib.description || '',...lib.categories.map(c => c.name)].some(value => value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [defaultJournalId, setDefaultJournalId] = useState('');
@@ -81,6 +83,8 @@ export function LibrariesView({
         </button>
       </div>
 
+      <input aria-label="جست‌وجوی کتابخانه و دسته‌بندی" placeholder="جست‌وجوی کتابخانه، توضیح یا دسته‌بندی…" value={search} onChange={e => setSearch(e.target.value)} className="mb-4 w-full rounded-xl border border-purple-200 bg-transparent p-3" />
+      {filteredLibraries.length === 0 && search.trim() && <p className="mb-4">کتابخانه‌ای با این جست‌وجو یافت نشد.</p>}
       {showCreateForm && (
         <form
           onSubmit={handleCreate}
@@ -190,7 +194,7 @@ export function LibrariesView({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {libraries.map((lib) => {
+          {filteredLibraries.map((lib) => {
             const libChats = chats.filter((c) => c.libraryId === lib.id);
             const journal = journals.find((j) => j.id === lib.defaultJournalId);
             const catVal = categoryInputs[lib.id] || '';

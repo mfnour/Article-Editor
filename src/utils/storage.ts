@@ -1,3 +1,4 @@
+import { restoreCatalog } from '../data/catalog';
 import type { StoredAppState } from '../types';
 
 const LEGACY_KEY = 'chat-article-state-v1';
@@ -92,12 +93,15 @@ export class WorkspaceClient {
     this.version = remote.version;
     this.conflict = false;
     if (remote.state === null) {
-      await this.save(local);
-      return {state:local, localBackup:null};
+      const state = restoreCatalog(local);
+      await this.save(state);
+      return {state, localBackup:null};
     }
     const localBackup = JSON.stringify(local) !== JSON.stringify(initial) &&
       JSON.stringify(local) !== JSON.stringify(remote.state) ? local : null;
-    return {state:remote.state as StoredAppState, localBackup};
+    const state = restoreCatalog(remote.state as StoredAppState);
+    if (state !== remote.state) await this.save(state);
+    return {state, localBackup};
   }
   save(state: StoredAppState): Promise<void> {
     const operation = this.queue.then(async () => {
