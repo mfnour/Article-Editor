@@ -1,8 +1,9 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { GoogleGenAI } from '@google/genai';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 
@@ -13,37 +14,20 @@ const isProd = process.env.NODE_ENV === 'production';
 // Strict JSON body limit to handle reasonable base64 attachments safely
 app.use(express.json({ limit: '25mb' }));
 
-const ALLOWED_MODELS = new Set([
-  'gemini-3.5-flash-lite',
-  'gemini-helium',
-  'gemini-4-hydrogen',
-]);
-
-const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
-
-const ALLOWED_IMAGE_MIMES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-]);
-
+const MODEL_LIMITS: Record<string, { output: number; input: number }> = {
+  'gapgpt/deepseek-v4.1-flash': { output: 1200, input: 12000 },
+  'deepseek-v4-pro': { output: 2200, input: 16000 },
+  'gpt-5.6-luna': { output: 1200, input: 12000 },
+  'gpt-5.6-terra': { output: 2000, input: 16000 },
+  'gpt-5.6-sol': { output: 2600, input: 20000 },
+  'claude-haiku-5-5': { output: 1200, input: 12000 },
+  'claude-sonnet-5-5': { output: 2200, input: 16000 },
+  'gemini-2.5-pro': { output: 2200, input: 16000 },
+};
+const requestTimes = new Map<string, number[]>();
+const dailyUsage = new Map<string, { day: string; tokens: number; requests: number }>();
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const ALLOWED_DOC_MIMES = new Set(['application/pdf']);
-
-let geminiClient: GoogleGenAI | null = null;
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
-  }
-  if (!geminiClient) {
-    geminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-  return geminiClient;
-}
 
 function approxTokens(text: string): number {
   if (!text) return 0;
@@ -80,7 +64,7 @@ function sanitizeFileName(name: string): string {
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
+  res.json({ ok: true, hasKey: Boolean(process.env.GAPGPT_API_KEY) });
 });
 
 // Parse Word (.docx), Excel (.xlsx/.xls/.csv), and plain text/markdown notes safely
@@ -225,137 +209,93 @@ function buildContentBlocks(msg: IncomingMessage): Array<Record<string, unknown>
   return blocks;
 }
 
-// SSE streaming article chat endpoint using Gemini Interactions API
+// GapGPT OpenAI-compatible chat endpoint. All model and budget decisions are enforced here.
 app.post('/api/article/chat', async (req: Request, res: Response) => {
-  const requestedModel = String(req.body?.model || 'gemini-helium');
-  const model = ALLOWED_MODELS.has(requestedModel) ? requestedModel : 'gemini-helium';
-
-  const rawThinking = String(req.body?.thinkingLevel || 'medium').toLowerCase();
-  let thinkingLevel = ALLOWED_THINKING_LEVELS.has(rawThinking) ? rawThinking : 'medium';
-  // Ensure compatibility per model spec
-  if (model === 'gemini-4-hydrogen' && thinkingLevel === 'minimal') {
-    thinkingLevel = 'low';
+  const key = process.env.GAPGPT_API_KEY;
+  if (!key) { res.status(503).json({ error: 'کلید GapGPT تنظیم نشده است.' }); return; }
+  const ip = req.ip || 'unknown';
+  const now = Date.now();
+  const recent = (requestTimes.get(ip) || []).filter(t => now - t < 60_000);
+  if (recent.length >= 12) { res.status(429).json({ error: 'تعداد درخواست‌ها زیاد است. یک دقیقه دیگر تلاش کنید.' }); return; }
+  const raw = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  if (!raw.length || raw.length > 24) { res.status(400).json({ error: 'تعداد پیام‌ها معتبر نیست.' }); return; }
+  const last = raw[raw.length - 1];
+  const unsupported = raw.some((m: IncomingMessage) => (m.attachments || []).some(a => a.kind === 'pdf' || (a.kind === 'image' && req.body?.autoModel !== true && !['claude-haiku-5-5','claude-sonnet-5-5','gemini-2.5-pro'].includes(String(req.body?.model)))));
+  if (unsupported) { res.status(415).json({ error: 'برای تصویر مدل Claude یا Gemini را انتخاب کنید. PDF را به متن تبدیل و ارسال کنید.' }); return; }
+  if (last?.role !== 'user' || (!String(last.content || '').trim() && !last.attachments?.length)) {
+    res.status(400).json({ error: 'پیام کاربر خالی است.' }); return;
   }
-  if (model === 'gemini-3.5-flash-lite') {
-    thinkingLevel = 'minimal';
+  let model = String(req.body?.model || 'gapgpt/deepseek-v4.1-flash');
+  if (req.body?.autoModel === true) {
+    const latest = String(last.content || '');
+    model = (last.attachments || []).some((a: IncomingAttachment) => a.kind === 'image') ? 'claude-haiku-5-5' : latest.length > 5000 || /تحلیل عمیق|استدلال پیچیده|مقاله کامل/.test(latest)
+      ? 'gpt-5.6-terra' : 'gapgpt/deepseek-v4.1-flash';
   }
-
-  const systemInstruction = String(req.body?.systemInstruction || '').slice(0, 32000);
-  const messages: IncomingMessage[] = Array.isArray(req.body?.messages)
-    ? req.body.messages.slice(-24)
-    : [];
-
-  if (messages.length === 0) {
-    res.status(400).json({ error: 'پیامی برای ارسال وجود ندارد.' });
-    return;
+  const limits = MODEL_LIMITS[model];
+  if (!limits) { res.status(400).json({ error: 'مدل انتخاب‌شده مجاز نیست.' }); return; }
+  const messages: Array<Record<string, unknown>> = [];
+  const system = String(req.body?.systemInstruction || '').slice(0, 12000);
+  if (system) messages.push({ role: 'system', content: system });
+  let inputChars = system.length;
+  for (const msg of raw) {
+    if (msg.role !== 'user' && msg.role !== 'assistant') { res.status(400).json({ error: 'نقش پیام معتبر نیست.' }); return; }
+    const blocks = buildContentBlocks(msg);
+    const content = blocks.map(block => block.type === 'text' ? String(block.text || '') :
+      block.type === 'image' ? { type: 'image_url', image_url: { url: `data:${block.mime_type};base64,${block.data}` } } :
+      { type: 'text', text: '[فایل PDF در این مسیر پشتیبانی نمی‌شود؛ متن آن را ارسال کنید.]' });
+    inputChars += content.reduce<number>((n, c) => n + (typeof c === 'string' ? c.length : 1200), 0);
+    messages.push({ role: msg.role, content: content.every(c => typeof c === 'string') ? content.join('\n\n') : content.map(c => typeof c === 'string' ? { type: 'text', text: c } : c) });
   }
-
-  let ai: GoogleGenAI;
+  const day = new Date().toISOString().slice(0, 10);
+  const quota = dailyUsage.get(ip);
+  const quotaState = quota?.day === day ? quota : { day, tokens: 0, requests: 0 };
+  if (quotaState.requests >= 100 || quotaState.tokens + Math.ceil(inputChars / 3.2) + limits.output > 60000) { res.status(429).json({ error: 'سقف مصرف روزانه سرور تکمیل شده است.' }); return; }
+  if (inputChars > limits.input * 3.2) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است. گفتگو را کوتاه‌تر کنید.' }); return; }
+  recent.push(now); requestTimes.set(ip, recent);
+  quotaState.requests++; quotaState.tokens += Math.ceil(inputChars / 3.2) + limits.output; dailyUsage.set(ip, quotaState);
+  const controller = new AbortController();
+  res.on('close', () => controller.abort());
+  let upstream: globalThis.Response;
   try {
-    ai = getGeminiClient();
-  } catch {
-    res.status(503).json({
-      error:
-        'کلید دسترسی سرویس هوش مصنوعی تنظیم نشده است. لطفاً آن را در بخش Settings > Secrets بررسی کنید.',
+    upstream = await fetch('https://api.gapgpt.ir/v1/chat/completions', {
+      method: 'POST', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true }, max_tokens: limits.output }),
     });
-    return;
+  } catch (error) {
+    res.status(502).json({ error: 'ارتباط با سرویس مدل برقرار نشد.' }); return;
   }
-
-  // Convert conversation history to stateless Interactions API turns
-  const inputSteps: Array<Record<string, unknown>> = [];
-  let inputCharCount = systemInstruction.length;
-
-  for (const msg of messages) {
-    if (msg.role === 'user') {
-      const content = buildContentBlocks(msg);
-      if (content.length > 0) {
-        inputSteps.push({ type: 'user_input', content });
-        for (const blk of content) {
-          if (blk.type === 'text' && typeof blk.text === 'string') {
-            inputCharCount += blk.text.length;
-          } else if (blk.type === 'image') {
-            inputCharCount += 1200;
-          } else if (blk.type === 'document') {
-            inputCharCount += 4500;
-          }
-        }
-      }
-    } else if (msg.role === 'assistant' && msg.content.trim()) {
-      inputSteps.push({
-        type: 'model_output',
-        content: [{ type: 'text', text: msg.content }],
-      });
-      inputCharCount += msg.content.length;
-    }
+  if (!upstream.ok || !upstream.body) {
+    const body = await upstream.text().catch(() => '');
+    res.status(upstream.status === 429 ? 429 : 502).json({ error: `سرویس مدل درخواست را نپذیرفت (${upstream.status}). ${body.slice(0, 250)}` }); return;
   }
-
-  if (inputSteps.length === 0) {
-    res.status(400).json({ error: 'محتوای معتبری برای پردازش یافت نشد.' });
-    return;
-  }
-
-  // Set up SSE headers
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-
-  const sendEvent = (payload: Record<string, unknown>) => {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
-  };
-
-  let outputText = '';
-  let closed = false;
-  req.on('close', () => {
-    closed = true;
-  });
-
+  const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '', output = '', usage: { inputTokens?: number; outputTokens?: number } = {};
   try {
-    const stream = await ai.interactions.create({
-      model,
-      input: inputSteps as never,
-      system_instruction: systemInstruction || undefined,
-      generation_config: {
-        thinking_level: thinkingLevel as 'minimal' | 'low' | 'medium' | 'high',
-      },
-      stream: true,
-      store: false,
-    });
-
-    for await (const event of stream) {
-      if (closed) break;
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-        outputText += event.delta.text;
-        sendEvent({ type: 'delta', text: event.delta.text });
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split('\n\n'); buffer = events.pop() || '';
+      for (const event of events) for (const line of event.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim(); if (data === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(data);
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string') { output += delta; send({ type: 'delta', text: delta }); }
+          if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
+        } catch { /* malformed upstream event */ }
       }
     }
-
-    if (!closed) {
-      sendEvent({
-        type: 'done',
-        usage: {
-          inputTokens: approxTokens('x'.repeat(inputCharCount)),
-          outputTokens: approxTokens(outputText),
-        },
-      });
-      res.end();
-    }
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : 'خطای نامشخص در ارتباط با مدل.';
-    let userMsg = rawMsg;
-    if (/429|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      userMsg = 'سهمیه مصرفی مدل موقتاً تکمیل شده است (429). لطفاً مدل سبک‌تر را امتحان کنید یا سهمیه کلید را بررسی نمایید.';
-    } else if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(rawMsg)) {
-      userMsg = 'دسترسی کلید API رد شد. لطفاً وضعیت کلید را در بخش Settings > Secrets بررسی کنید.';
-    } else if (/404|NOT_FOUND/i.test(rawMsg)) {
-      userMsg = `مدل انتخاب‌شده (${model}) در دسترس نیست. لطفاً مدل دیگری را انتخاب کنید.`;
-    }
-    if (!closed) {
-      sendEvent({ type: 'error', error: userMsg });
-      res.end();
-    }
-  }
+    send({ type: 'done', model, usage: { inputTokens: usage.inputTokens || approxTokens('x'.repeat(inputChars)), outputTokens: usage.outputTokens || approxTokens(output) } });
+  } catch { if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
+  finally { res.end(); reader.releaseLock(); }
 });
 
 // Mount Vite in dev or serve static dist in production

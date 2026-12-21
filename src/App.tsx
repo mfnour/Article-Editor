@@ -189,7 +189,7 @@ export default function App() {
         signal: controller.signal,
         body: JSON.stringify({
           model: modelCfg.apiModel,
-          thinkingLevel: modelCfg.thinkingLevel,
+          autoModel: targetChat.autoModel,
           systemInstruction,
           messages: historyMessages.map((m) => ({
             role: m.role,

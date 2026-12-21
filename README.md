@@ -1,20 +1,19 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Chat Article
 
-# Run and deploy your AI Studio app
+برنامهٔ فارسی نگارش و ویرایش مقاله با React، Express و API سازگار با OpenAI در GapGPT.
 
-This contains everything you need to run your app locally.
+## اجرای محلی
 
-View your app in AI Studio: https://ai.studio/apps/75793ed5-ec98-4646-91c6-b333a15c80f2
+1. `npm install`
+2. فایل `.env.local` بسازید و مقدار `GAPGPT_API_KEY` را در آن قرار دهید. این فایل در Git نادیده گرفته می‌شود؛ نمونه در `.env.example` است.
+3. `npm run dev` و سپس `http://localhost:3000` را باز کنید.
 
-## Run Locally
+برای خروجی تولیدی: `npm run build` و `npm run start`. پورت پیش‌فرض ۳۰۰۰ است و با `PORT` تغییر می‌کند.
 
-**Prerequisites:**  Node.js
+## مدل و مصرف
 
+مدل‌های قابل انتخاب در `src/data/defaults.ts` تعریف شده‌اند. سرور در `server.ts` شناسه مدل را با فهرست مجاز بررسی می‌کند. حالت خودکار برای درخواست عادی از DeepSeek V4.1 Flash میزبانی ایران، برای متن پیچیده از GPT-5.6 Terra و برای تصویر از Claude Haiku استفاده می‌کند. درخواست‌های ساده سقف خروجی ۱۲۰۰ توکن دارند. تاریخچه حداکثر ۲۴ پیام است و سقف ورودی و خروجی هر مدل در سرور اعمال می‌شود. نرخ هر IP حداکثر ۱۲ درخواست در دقیقه و بودجهٔ محافظه‌کارانهٔ حافظه‌ای ۶۰هزار توکن و ۱۰۰ درخواست در روز است. این شمارنده با راه‌اندازی دوبارهٔ سرور صفر می‌شود؛ برای استقرار چندنمونه‌ای باید ذخیره‌سازی مشترک اضافه شود.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+PDF در چت فعلاً رد می‌شود تا درخواست بی‌محتوا هزینه ایجاد نکند. تصویر فقط با مدل Claude یا Gemini پذیرفته می‌شود. فایل‌های Word، Excel و متن از مسیر `/api/files/parse` استخراج می‌شوند.
+
+`npm run lint` بررسی TypeScript را اجرا می‌کند. `/api/health` وضعیت سرور و موجود بودن کلید را بدون افشای آن برمی‌گرداند.
