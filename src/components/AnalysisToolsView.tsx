@@ -204,6 +204,8 @@ export function AnalysisToolsView({
         </div>
       )}
 
+      {!isCompact && <p className="mb-3 text-[12px] text-[#736B88] dark:text-[#A9A2BD]">نتایج این ابزارها بررسی خودکار متن‌اند و صحت علمی منابع یا پذیرش مجله را تأیید نمی‌کنند.</p>}
+
       {/* Tool selector tabs */}
       <div
         role="tablist"
@@ -413,7 +415,7 @@ export function AnalysisToolsView({
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <MetricCard
-                  label="امتیاز سبک علمی"
+                  label="شاخص تقریبی سبک علمی"
                   value={`${formatPersianNumber(readability.academicScore)}٪`}
                   tone={
                     readability.academicScore >= 80
@@ -826,7 +828,7 @@ export function AnalysisToolsView({
             <div className="rounded-2xl border border-[#E5E0F0] bg-white p-4 dark:border-[#2C273F] dark:bg-[#181524]">
               <div className="flex items-center justify-between gap-2 text-[13px]">
                 <span className="font-semibold text-[#1A1626] dark:text-[#F4F2FA]">
-                  آمادگی ارسال به مجله ({formatPersianNumber(checklist.passedCount)} از{' '}
+                  تکمیل موارد قابل بررسی ({formatPersianNumber(checklist.passedCount)} از{' '}
                   {formatPersianNumber(checklist.items.length)})
                 </span>
                 <span className="font-bold text-[#6D28D9] tabular-nums dark:text-[#C4B5FD]">

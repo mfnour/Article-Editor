@@ -181,6 +181,7 @@ export default function App() {
       systemInstruction + historyMessages.map((m) => m.content).join('\n'),
     );
     let outputTokens = 0;
+    let actualModelId = modelCfg.id;
 
     try {
       const response = await fetch('/api/article/chat', {
@@ -191,16 +192,16 @@ export default function App() {
           model: modelCfg.apiModel,
           autoModel: targetChat.autoModel,
           systemInstruction,
-          messages: historyMessages.map((m) => ({
+          messages: historyMessages.slice(-12).map((m, index, recent) => ({
             role: m.role,
             content: m.content,
-            attachments: m.attachments?.map((a) => ({
+            attachments: index >= recent.length - 3 ? m.attachments?.map((a) => ({
               name: a.name,
               mimeType: a.mimeType,
               kind: a.kind,
               data: a.data,
               extractedText: a.extractedText,
-            })),
+            })) : undefined,
           })),
         }),
       });
@@ -232,6 +233,7 @@ export default function App() {
             text?: string;
             error?: string;
             usage?: { inputTokens?: number; outputTokens?: number };
+            model?: string;
           };
           try {
             evt = JSON.parse(jsonStr);
@@ -255,6 +257,7 @@ export default function App() {
               ),
             }));
           } else if (evt.type === 'done' && evt.usage) {
+            actualModelId = evt.model || actualModelId;
             inputTokens = evt.usage.inputTokens || inputTokens;
             outputTokens = evt.usage.outputTokens || estimateTokens(accumulated);
           } else if (evt.type === 'error') {
@@ -272,14 +275,15 @@ export default function App() {
         timestamp: new Date().toISOString(),
         chatId: targetChat.id,
         chatTitle: targetChat.title,
-        modelId: targetChat.modelId,
+        modelId: actualModelId,
         inputTokens,
         outputTokens,
-        quotaUnits: (inputTokens + outputTokens) * modelCfg.quotaMultiplier,
+        quotaUnits: (inputTokens + outputTokens) * getModelConfig(actualModelId).quotaMultiplier,
       };
       setState((prev) => ({
         ...prev,
         usageLogs: [...prev.usageLogs, logEntry],
+        chats: prev.chats.map(c => c.id === targetChat.id ? { ...c, modelId: actualModelId, messages: c.messages.map(m => m.id === assistantMsgId ? { ...m, modelId: actualModelId } : m) } : c),
       }));
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {

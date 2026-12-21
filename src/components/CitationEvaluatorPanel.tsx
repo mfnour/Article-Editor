@@ -11,6 +11,7 @@ import {
 import {
   CITATION_STYLE_LABELS,
   evaluateCitations,
+  importBibliography,
   type CitationStyle,
 } from '../utils/citationValidator';
 import { formatPersianNumber } from '../utils/articleLogic';
@@ -64,17 +65,19 @@ export function CitationEvaluatorPanel({
     const file = files?.[0];
     if (!file) return;
     const content = await file.text();
-    setText(content);
+    const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0] || '';
+    try { setText(importBibliography(content, extension, style)); }
+    catch (error) { window.alert(error instanceof Error ? error.message : 'خواندن فایل کتابشناسی ناموفق بود.'); }
     if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleCopyReport = async () => {
     const lines = [
       `گزارش ارزیابی فرمت منابع (${CITATION_STYLE_LABELS[style]})`,
-      `مجموع: ${report.totalCount} | معتبر: ${report.validCount} | نیازمند بازبینی: ${report.warningCount} | دارای خطا: ${report.errorCount}`,
+      `مجموع: ${report.totalCount} | قالب اولیه درست: ${report.validCount} | نیازمند بازبینی: ${report.warningCount} | دارای خطا: ${report.errorCount}`,
       '',
       ...report.entries.flatMap((e) => [
-        `[${e.index}] (${e.status === 'valid' ? 'معتبر' : e.status === 'warning' ? 'هشدار' : 'خطا'}) ${e.raw}`,
+        `[${e.index}] (${e.status === 'valid' ? 'قالب اولیه درست' : e.status === 'warning' ? 'هشدار' : 'خطا'}) ${e.raw}`,
         ...e.issues.map((iss) => `  - ${iss.message}${iss.hint ? ` (${iss.hint})` : ''}`),
       ]),
     ];
@@ -136,6 +139,8 @@ export function CitationEvaluatorPanel({
           </div>
         </div>
       )}
+
+      <p className="mb-3 text-[12px] text-[#736B88] dark:text-[#A9A2BD]">بررسی شکل منابع مقدماتی است؛ وجود واقعی منبع، صحت DOI و انطباق کامل با شیوه‌نامه مجله باید جداگانه بررسی شود.</p>
 
       {/* Style Switcher + Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -218,7 +223,7 @@ export function CitationEvaluatorPanel({
             <div className="rounded-xl border border-[#E5E0F0] bg-white px-3.5 py-2.5 dark:border-[#2C273F] dark:bg-[#181524]">
               <div className="flex items-center gap-1 text-[11.5px] text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>معتبر</span>
+                <span>قالب اولیه درست</span>
               </div>
               <div className="mt-0.5 text-[20px] font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
                 {formatPersianNumber(report.validCount)}
@@ -293,7 +298,7 @@ export function CitationEvaluatorPanel({
                       {entry.status === 'valid' ? (
                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>معتبر</span>
+                          <span>قالب اولیه درست</span>
                         </span>
                       ) : entry.status === 'warning' ? (
                         <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">

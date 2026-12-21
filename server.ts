@@ -6,6 +6,8 @@ import path from 'path';
 import fs from 'fs';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
+import { AI_MODELS, DEFAULT_MODEL_ID } from './src/data/defaults';
+import { selectModelForPrompt } from './src/utils/modelRouter';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -14,16 +16,7 @@ const isProd = process.env.NODE_ENV === 'production';
 // Strict JSON body limit to handle reasonable base64 attachments safely
 app.use(express.json({ limit: '25mb' }));
 
-const MODEL_LIMITS: Record<string, { output: number; input: number }> = {
-  'gapgpt/deepseek-v4.1-flash': { output: 1200, input: 12000 },
-  'deepseek-v4-pro': { output: 2200, input: 16000 },
-  'gpt-5.6-luna': { output: 1200, input: 12000 },
-  'gpt-5.6-terra': { output: 2000, input: 16000 },
-  'gpt-5.6-sol': { output: 2600, input: 20000 },
-  'claude-haiku-5-5': { output: 1200, input: 12000 },
-  'claude-sonnet-5-5': { output: 2200, input: 16000 },
-  'gemini-2.5-pro': { output: 2200, input: 16000 },
-};
+const MODEL_LIMITS = new Map(AI_MODELS.map(m => [m.id, m] as const));
 const requestTimes = new Map<string, number[]>();
 const dailyUsage = new Map<string, { day: string; tokens: number; requests: number }>();
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -217,22 +210,27 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
   const now = Date.now();
   const recent = (requestTimes.get(ip) || []).filter(t => now - t < 60_000);
   if (recent.length >= 12) { res.status(429).json({ error: 'تعداد درخواست‌ها زیاد است. یک دقیقه دیگر تلاش کنید.' }); return; }
-  const raw = Array.isArray(req.body?.messages) ? req.body.messages : [];
-  if (!raw.length || raw.length > 24) { res.status(400).json({ error: 'تعداد پیام‌ها معتبر نیست.' }); return; }
+  const raw = Array.isArray(req.body?.messages) ? req.body.messages.slice(-12) : [];
+  if (!raw.length) { res.status(400).json({ error: 'پیامی برای ارسال وجود ندارد.' }); return; }
   const last = raw[raw.length - 1];
-  const unsupported = raw.some((m: IncomingMessage) => (m.attachments || []).some(a => a.kind === 'pdf' || (a.kind === 'image' && req.body?.autoModel !== true && !['claude-haiku-5-5','claude-sonnet-5-5','gemini-2.5-pro'].includes(String(req.body?.model)))));
-  if (unsupported) { res.status(415).json({ error: 'برای تصویر مدل Claude یا Gemini را انتخاب کنید. PDF را به متن تبدیل و ارسال کنید.' }); return; }
+  if (raw.some((m: IncomingMessage) => (m.attachments || []).some(a => a.kind === 'pdf'))) { res.status(415).json({ error: 'PDF را به متن تبدیل و ارسال کنید.' }); return; }
+  if (raw.some((m: IncomingMessage) => (m.attachments || []).some(a =>
+    a.kind === 'image' ? !a.data || !ALLOWED_IMAGE_MIMES.has(String(a.mimeType).toLowerCase()) :
+    !['document','spreadsheet','note'].includes(a.kind) || !a.extractedText?.trim()))) {
+    res.status(415).json({ error: 'پیوست پشتیبانی‌نشده یا بدون متن است؛ درخواست ارسال نشد.' }); return;
+  }
   if (last?.role !== 'user' || (!String(last.content || '').trim() && !last.attachments?.length)) {
     res.status(400).json({ error: 'پیام کاربر خالی است.' }); return;
   }
-  let model = String(req.body?.model || 'gapgpt/deepseek-v4.1-flash');
-  if (req.body?.autoModel === true) {
-    const latest = String(last.content || '');
-    model = (last.attachments || []).some((a: IncomingAttachment) => a.kind === 'image') ? 'claude-haiku-5-5' : latest.length > 5000 || /تحلیل عمیق|استدلال پیچیده|مقاله کامل/.test(latest)
-      ? 'gpt-5.6-terra' : 'gapgpt/deepseek-v4.1-flash';
-  }
-  const limits = MODEL_LIMITS[model];
+  const selected = req.body?.autoModel === true
+    ? selectModelForPrompt(String(last.content || ''), Array.isArray(last.attachments) ? last.attachments : [])
+    : { modelId: String(req.body?.model || DEFAULT_MODEL_ID) };
+  const model = selected.modelId;
+  const limits = MODEL_LIMITS.get(model);
   if (!limits) { res.status(400).json({ error: 'مدل انتخاب‌شده مجاز نیست.' }); return; }
+  if (raw.some((m: IncomingMessage) => (m.attachments || []).some(a => a.kind === 'image')) && !limits.vision) {
+    res.status(415).json({ error: 'مدل انتخابی ورودی تصویر ندارد. Claude یا Gemini Argon را انتخاب کنید.' }); return;
+  }
   const messages: Array<Record<string, unknown>> = [];
   const system = String(req.body?.systemInstruction || '').slice(0, 12000);
   if (system) messages.push({ role: 'system', content: system });
@@ -246,13 +244,16 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
     inputChars += content.reduce<number>((n, c) => n + (typeof c === 'string' ? c.length : 1200), 0);
     messages.push({ role: msg.role, content: content.every(c => typeof c === 'string') ? content.join('\n\n') : content.map(c => typeof c === 'string' ? { type: 'text', text: c } : c) });
   }
+  const shortAnswer = /(?:فقط (?:یک کلمه|یک جمله)|پاسخ کوتاه|مختصر|brief answer|one sentence)/i.test(String(last.content || ''));
+  const outputBudget = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
   const day = new Date().toISOString().slice(0, 10);
   const quota = dailyUsage.get(ip);
   const quotaState = quota?.day === day ? quota : { day, tokens: 0, requests: 0 };
-  if (quotaState.requests >= 100 || quotaState.tokens + Math.ceil(inputChars / 3.2) + limits.output > 60000) { res.status(429).json({ error: 'سقف مصرف روزانه سرور تکمیل شده است.' }); return; }
-  if (inputChars > limits.input * 3.2) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است. گفتگو را کوتاه‌تر کنید.' }); return; }
+  if (quotaState.requests >= 100 || quotaState.tokens + Math.ceil(inputChars / 3.2) + outputBudget > 60000) { res.status(429).json({ error: 'سقف مصرف روزانه سرور تکمیل شده است.' }); return; }
+  if (inputChars > limits.inputLimit * 3.2) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است. گفتگو را کوتاه‌تر کنید.' }); return; }
   recent.push(now); requestTimes.set(ip, recent);
-  quotaState.requests++; quotaState.tokens += Math.ceil(inputChars / 3.2) + limits.output; dailyUsage.set(ip, quotaState);
+  const reservedTokens = Math.ceil(inputChars / 3.2) + outputBudget;
+  quotaState.requests++; quotaState.tokens += reservedTokens; dailyUsage.set(ip, quotaState);
   const controller = new AbortController();
   res.on('close', () => controller.abort());
   let upstream: globalThis.Response;
@@ -260,12 +261,14 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
     upstream = await fetch('https://api.gapgpt.ir/v1/chat/completions', {
       method: 'POST', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true }, max_tokens: limits.output }),
+      body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true }, max_tokens: outputBudget }),
     });
   } catch (error) {
+    quotaState.requests--; quotaState.tokens -= reservedTokens;
     res.status(502).json({ error: 'ارتباط با سرویس مدل برقرار نشد.' }); return;
   }
   if (!upstream.ok || !upstream.body) {
+    quotaState.requests--; quotaState.tokens -= reservedTokens;
     const body = await upstream.text().catch(() => '');
     res.status(upstream.status === 429 ? 429 : 502).json({ error: `سرویس مدل درخواست را نپذیرفت (${upstream.status}). ${body.slice(0, 250)}` }); return;
   }
@@ -281,6 +284,7 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, '\n');
       const events = buffer.split('\n\n'); buffer = events.pop() || '';
       for (const event of events) for (const line of event.split('\n')) {
         if (!line.startsWith('data:')) continue;
@@ -293,7 +297,10 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
         } catch { /* malformed upstream event */ }
       }
     }
-    send({ type: 'done', model, usage: { inputTokens: usage.inputTokens || approxTokens('x'.repeat(inputChars)), outputTokens: usage.outputTokens || approxTokens(output) } });
+    const actualInput = usage.inputTokens ?? Math.ceil(inputChars / 3.2);
+    const actualOutput = usage.outputTokens ?? approxTokens(output);
+    quotaState.tokens = Math.max(0, quotaState.tokens - reservedTokens + actualInput + actualOutput);
+    send({ type: 'done', model, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
   } catch { if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
   finally { res.end(); reader.releaseLock(); }
 });

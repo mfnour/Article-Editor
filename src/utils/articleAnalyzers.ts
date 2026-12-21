@@ -1,9 +1,96 @@
 import type { JournalProfile } from '../types';
-const words=(s:string)=>s.trim().split(/\s+/).filter(Boolean);
-export function analyzeReadabilityAndTone(text:string){const w=words(text),sentences=text.split(/[.!؟]/).filter(x=>x.trim()),paragraphs=text.split(/\n\s*\n/).filter(x=>x.trim());return {academicScore:70,avgWordsPerParagraph:Math.round(w.length/Math.max(1,paragraphs.length)),avgWordsPerSentence:Math.round(w.length/Math.max(1,sentences.length)),hedgingHits:0,informalHits:[] as {term:string;count:number}[],longSentenceSamples:[],longSentencesCount:0,paragraphCount:paragraphs.length,readingTimeMinutes:Math.ceil(w.length/200),sentenceCount:sentences.length};}
-export function analyzeAbstractAndKeywords(text:string,wordLimit:number){const abstract=text.match(/(?:چکیده|Abstract)\s*\n([\s\S]*?)(?:\n#|\n\n|$)/i)?.[1]||'';const keywords=text.match(/(?:کلیدواژه|Keywords)\s*[:：]?\s*(.*)/i)?.[1]||'';return {found:!!abstract,hasBackground:false,hasConclusion:false,hasFindings:false,hasMethods:false,hasForbiddenCitations:/\[\d+\]/.test(abstract),isOverLimit:wordLimit>0&&words(abstract).length>wordLimit,keywordCount:keywords.split(/[,،]/).filter(Boolean).length,keywords:keywords.split(/[,،]/).filter(Boolean),wordCount:words(abstract).length,wordLimit};}
-export function analyzeWordStatsAndRepetition(text:string){const w=words(text),counts=new Map<string,number>();for(const x of w)counts.set(x,(counts.get(x)||0)+1);return {wordCount:w.length,charWithSpaces:text.length,headingCount:(text.match(/^#+ /gm)||[]).length,listItemCount:(text.match(/^[-*] /gm)||[]).length,tableCount:(text.match(/^\|/gm)||[]).length,uniqueWordCount:counts.size,lexicalDiversityPct:Math.round(counts.size/Math.max(1,w.length)*100),topRepeatedWords:[...counts].sort((a,b)=>b[1]-a[1]).slice(0,10).map(([word,count])=>({word,count}))};}
-export function analyzeClaimsAndPlaceholders(text:string){return {absoluteClaims:[] as any[],figureTableRefs:0,placeholders:[] as any[],statisticalMentions:[] as any[]};}
-export function analyzePersianOrthography(text:string){const arabicYehCount=(text.match(/ي/g)||[]).length,arabicKafCount=(text.match(/ك/g)||[]).length;return {arabicYehCount,arabicKafCount,missingZwnjMiCount:0,missingZwnjPluralCount:0,spacingIssueCount:0,totalIssues:arabicYehCount+arabicKafCount,issues:[] as any[]};}
-export function autoFixPersianOrthography(text:string){return text.replaceAll('ي','ی').replaceAll('ك','ک');}
-export function evaluateSubmissionChecklist(text:string,_journal?:JournalProfile){return {items:[] as any[],passedCount:0,readinessPct:0};}
+
+const wordList = (text: string) => text.match(/[\p{L}\p{N}]+(?:[\u200c'-][\p{L}\p{N}]+)*/gu) || [];
+const count = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].length;
+const hits = (text: string, terms: string[]) => terms.map(term => ({ term, count: text.toLowerCase().split(term.toLowerCase()).length - 1 })).filter(item => item.count > 0);
+const sectionPattern = /^\s{0,3}#{0,3}\s*(?:چکیده|abstract)\s*[:：]?\s*$/im;
+const keywordPattern = /^\s{0,3}#{0,3}\s*(?:کلید\s*واژه(?:‌?ها)?|keywords?)\s*[:：]\s*(.*)$/im;
+
+export function analyzeReadabilityAndTone(text: string) {
+  const words = wordList(text);
+  const sentences = text.split(/(?<=[.!؟?])\s+|\n+/).map(s => s.trim()).filter(Boolean);
+  const paragraphs = text.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+  const longSentenceSamples = sentences.filter(s => wordList(s).length > 35).slice(0, 5);
+  const informalHits = hits(text, ['خیلی', 'یه', 'چیز', 'می‌خوام', 'باید بگم', 'اصلاً', 'عالیه']);
+  const hedgingHits = count(text, /\b(?:احتمالاً|احتمالا|شاید|به نظر می‌رسد|نشان می‌دهد|ممکن است|suggests?|may|might)\b/giu);
+  const avgWordsPerSentence = Math.round(words.length / Math.max(1, sentences.length));
+  const academicScore = words.length === 0 ? 0 : Math.max(0, Math.min(100,
+    85 - informalHits.reduce((sum, h) => sum + h.count * 8, 0) - longSentenceSamples.length * 5 -
+    (avgWordsPerSentence < 5 ? 10 : 0)));
+  return { academicScore, avgWordsPerSentence, avgWordsPerParagraph: Math.round(words.length / Math.max(1, paragraphs.length)),
+    hedgingHits, informalHits, longSentenceSamples, longSentencesCount: sentences.filter(s => wordList(s).length > 35).length,
+    paragraphCount: paragraphs.length, readingTimeMinutes: Math.ceil(words.length / 200), sentenceCount: sentences.length };
+}
+
+export function analyzeAbstractAndKeywords(text: string, wordLimit: number) {
+  const heading = sectionPattern.exec(text);
+  const after = heading ? text.slice(heading.index + heading[0].length) : '';
+  const abstract = after.split(/\n\s*(?:#{1,3}\s*|کلید\s*واژه|Keywords?|مقدمه|Introduction)/i)[0].trim();
+  const keywordLine = keywordPattern.exec(text)?.[1] || '';
+  const keywords = keywordLine.split(/[,،؛;]/).map(s => s.trim()).filter(Boolean);
+  const wordCount = wordList(abstract).length;
+  return { found: wordCount > 0, hasBackground: /زمینه|هدف|مسئله|پیشینه|background|objective|aim/i.test(abstract),
+    hasMethods: /روش|داده|نمونه|پژوهش|method|data|sample/i.test(abstract),
+    hasFindings: /یافته|نتیجه(?:‌ها)?|مشاهده|findings?|results?/i.test(abstract),
+    hasConclusion: /نتیجه‌گیری|جمع‌بندی|کاربرد|پیشنهاد|conclusion|implication/i.test(abstract),
+    hasForbiddenCitations: /\[\d+(?:\s*[-,]\s*\d+)*\]|\([^)]*\b(?:19|20)\d{2}\b[^)]*\)/u.test(abstract),
+    isOverLimit: wordLimit > 0 && wordCount > wordLimit, keywordCount: keywords.length, keywords, wordCount, wordLimit };
+}
+
+export function analyzeWordStatsAndRepetition(text: string) {
+  const words = wordList(text).map(w => w.toLocaleLowerCase('fa-IR'));
+  const stop = new Set(['و','در','به','از','که','را','با','برای','این','آن','است','شود','می','های','the','and','of','to','in','a']);
+  const counts = new Map<string, number>();
+  for (const word of words) if (word.length > 2 && !stop.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
+  const uniqueWordCount = new Set(words).size;
+  return { wordCount: words.length, charWithSpaces: text.length, headingCount: count(text, /^\s{0,3}#{1,6}\s+.+$/gm),
+    listItemCount: count(text, /^\s*(?:[-*•]|\d+[.)])\s+.+$/gm), tableCount: count(text, /^\s*\|.+\|\s*$/gm),
+    uniqueWordCount, lexicalDiversityPct: Math.round(100 * uniqueWordCount / Math.max(1, words.length)),
+    topRepeatedWords: [...counts].filter(([,n]) => n > 1).sort((a,b) => b[1]-a[1]).slice(0, 12).map(([word,count]) => ({word,count})) };
+}
+
+export function analyzeClaimsAndPlaceholders(text: string) {
+  const absoluteClaims = hits(text, ['همیشه', 'هرگز', 'قطعاً', 'بدون شک', 'ثابت می‌کند', '100%', 'always', 'never', 'proves']);
+  const placeholders = [...new Set(text.match(/\[(?:TODO|TBD|REF|CITATION|نیازمند منبع|منبع)\]|\b(?:TODO|TBD|FIXME)\b|\{\{[^}]+\}\}/giu) || [])];
+  const statisticalMentions = hits(text, ['p <', 'p =', 'CI', 'SD', 'AUC', 'n=']).map(({term,count})=>({pattern:term,count}));
+  const figureTableRefs = count(text, /(?:شکل|جدول|Figure|Table)\s*\d+/giu);
+  return { absoluteClaims, placeholders, statisticalMentions, figureTableRefs };
+}
+
+export function analyzePersianOrthography(text: string) {
+  const arabicYehCount = count(text, /ي/g), arabicKafCount = count(text, /ك/g);
+  const missingZwnjMiCount = count(text, /(?:^|\s)(?:می|نمی)\s+(?=[آ-ی])/gu);
+  const missingZwnjPluralCount = count(text, /[آ-ی]\s+ها(?:ی|‌ی)?(?=\s|$|[،.;!؟])/gu);
+  const spacingIssueCount = count(text, / {2,}|\s+[،؛:.!?؟]/gu);
+  const issues = [
+    {id:'yeh',label:'حرف «ي» عربی',count:arabicYehCount,suggestion:'با «ی» فارسی جایگزین کنید.'},
+    {id:'kaf',label:'حرف «ك» عربی',count:arabicKafCount,suggestion:'با «ک» فارسی جایگزین کنید.'},
+    {id:'mi',label:'فاصله پس از پیشوند «می/نمی»',count:missingZwnjMiCount,suggestion:'از نیم‌فاصله استفاده کنید.'},
+    {id:'plural',label:'فاصله پیش از پسوند «ها»',count:missingZwnjPluralCount,suggestion:'از نیم‌فاصله استفاده کنید.'},
+    {id:'spacing',label:'فاصله‌های اضافی یا قبل از نشانه‌گذاری',count:spacingIssueCount,suggestion:'فاصله‌های اضافی را حذف کنید.'},
+  ].filter(issue => issue.count > 0);
+  return {arabicYehCount,arabicKafCount,missingZwnjMiCount,missingZwnjPluralCount,spacingIssueCount,totalIssues:issues.reduce((n,i)=>n+i.count,0),issues};
+}
+
+export function autoFixPersianOrthography(text: string) {
+  return text.replaceAll('ي','ی').replaceAll('ك','ک')
+    .replace(/(^|\s)(می|نمی)\s+(?=[آ-ی])/gu,'$1$2‌')
+    .replace(/([آ-ی])\s+ها(?:ی|‌ی)?(?=\s|$|[،.;!؟])/gu,'$1‌ها')
+    .replace(/ {2,}/g,' ').replace(/\s+([،؛:.!?؟])/gu,'$1');
+}
+
+export function evaluateSubmissionChecklist(text: string, journal?: JournalProfile) {
+  const abstract = analyzeAbstractAndKeywords(text, journal?.abstractWordLimit || 0);
+  const wordCount = wordList(text).length;
+  const sections = journal?.sections || [];
+  const items = [
+    {id:'title',label:'عنوان مقاله',passed:/^\s*(?:#{1,2}\s+)?[^\n]{8,160}\n/u.test(text),note:'عنوان روشن در ابتدای متن'},
+    {id:'abstract',label:'چکیده',passed:abstract.found && !abstract.isOverLimit,note:'چکیده موجود و در محدوده مجله'},
+    {id:'keywords',label:'کلیدواژه‌ها',passed:abstract.keywordCount >= 3 && abstract.keywordCount <= 8,note:'بین ۳ تا ۸ کلیدواژه'},
+    {id:'references',label:'فهرست منابع',passed:/^\s*#{0,3}\s*(?:منابع|References)\s*$/im.test(text),note:'بخش منابع با عنوان مشخص'},
+    {id:'length',label:'طول مقاله',passed:!journal?.wordLimit || wordCount <= journal.wordLimit,note:'مطابق سقف واژگان مجله'},
+    ...sections.map((name,i)=>({id:`section-${i}`,label:`بخش ${name}`,passed:text.includes(name),note:'بخش الزامی مجله'})),
+  ];
+  const passedCount = items.filter(item => item.passed).length;
+  return {items,passedCount,readinessPct:Math.round(100*passedCount/Math.max(1,items.length))};
+}
