@@ -14,3 +14,18 @@ export interface Library { id: string; name: string; categories: Array<{id: stri
 export interface UsageLogEntry { id: string; timestamp: string; chatId: string; chatTitle: string; modelId: string; inputTokens: number; outputTokens: number; quotaUnits: number; }
 export interface UsageSettings { dailyTokenLimit: number; dailyMessageLimit: number; [key: string]: any; }
 export interface StoredAppState { chats: ChatSession[]; activeChatId: string | null; libraries: Library[]; journals: JournalProfile[]; formats: ArticleFormatProfile[]; levels: AcademicLevelProfile[]; articleTypes: ArticleTypeProfile[]; skills: SkillFile[]; usageLogs: UsageLogEntry[]; usageSettings: UsageSettings; theme: 'light' | 'dark'; }
+
+export interface ServerUsage {
+  day: string;
+  resetAt: string;
+  adminLimits: {dailyTokenLimit: number; dailyMessageLimit: number};
+  limits: {dailyTokenLimit: number; dailyMessageLimit: number};
+  tokens: number;
+  requests: number;
+  remainingTokens: number;
+  remainingRequests: number;
+  models: Array<{model: string; tokens: number; requests: number}>;
+  days: Array<{day: string; tokens: number; requests: number}>;
+  recent: Array<{id: string; model: string; timestamp: string; tokens: number;
+    inputTokens: number; outputTokens: number; status: string; estimated: number}>;
+}

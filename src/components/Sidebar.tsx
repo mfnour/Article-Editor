@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ServerUsage,
   AppView,
   ChatSession,
   Library,
@@ -31,6 +32,7 @@ import {
 import { BrandAvatar } from './BrandAvatar';
 
 interface SidebarProps {
+  serverUsage?: ServerUsage | null;
   open: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -75,6 +77,7 @@ export function Sidebar({
   onSelectChat,
   onRenameChat,
   onDeleteChat,
+  serverUsage,
   usageLogs,
   usageSettings,
   theme,
@@ -84,10 +87,11 @@ export function Sidebar({
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
-  const usage = useMemo(() => computeUsageStats(usageLogs), [usageLogs]);
-  const hasTokenLimit = usageSettings.dailyTokenLimit > 0;
+  const usage = {todayTokens: serverUsage?.tokens ?? 0};
+  const enforcedTokenLimit = serverUsage?.limits.dailyTokenLimit ?? usageSettings.dailyTokenLimit;
+  const hasTokenLimit = enforcedTokenLimit > 0;
   const usagePct = hasTokenLimit
-    ? Math.min(100, Math.round((usage.todayTokens / usageSettings.dailyTokenLimit) * 100))
+    ? Math.min(100, Math.round((usage.todayTokens / enforcedTokenLimit) * 100))
     : 0;
 
   const filteredChats = useMemo(() => {
@@ -349,7 +353,7 @@ export function Sidebar({
           </div>
           <div className="mt-1 text-[10.5px] text-[#7A7390] tabular-nums dark:text-[#9089A8]">
             {hasTokenLimit
-              ? `${formatPersianNumber(usage.todayTokens)} از ${formatPersianNumber(usageSettings.dailyTokenLimit)} توکن`
+              ? `${formatPersianNumber(usage.todayTokens)} از ${formatPersianNumber(enforcedTokenLimit)} توکن`
               : `${formatPersianNumber(usage.todayTokens)} توکن`}
           </div>
         </button>

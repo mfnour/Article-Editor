@@ -1,22 +1,23 @@
-import { useMemo, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
-import type { UsageLogEntry, UsageSettings } from '../types';
+import { useState } from 'react';
+import type { ServerUsage, UsageSettings } from '../types';
 import { AI_MODELS } from '../data/defaults';
 import { computeUsageStats, formatPersianNumber } from '../utils/articleLogic';
 import { PowerMeter } from './ModelClassificationTable';
 
 interface UsageViewProps {
-  usageLogs: UsageLogEntry[];
+  report: ServerUsage | null;
+  error: string;
+  onRefresh: () => void;
   usageSettings: UsageSettings;
   onUpdateSettings: (settings: UsageSettings) => void;
-  onClearLogs: () => void;
 }
 
 export function UsageView({
-  usageLogs,
+  report,
+  error,
+  onRefresh,
   usageSettings,
   onUpdateSettings,
-  onClearLogs,
 }: UsageViewProps) {
   const [editingLimits, setEditingLimits] = useState(false);
   const [tokenLimitInput, setTokenLimitInput] = useState(
@@ -27,17 +28,27 @@ export function UsageView({
   );
   const [showAllModels, setShowAllModels] = useState(false);
 
-  const stats = useMemo(() => computeUsageStats(usageLogs), [usageLogs]);
-
-  const hasTokenLimit = usageSettings.dailyTokenLimit > 0;
-  const hasMsgLimit = usageSettings.dailyMessageLimit > 0;
-  const tokenPct = hasTokenLimit
-    ? Math.min(100, Math.round((stats.todayTokens / usageSettings.dailyTokenLimit) * 100))
-    : 0;
-  const msgPct = hasMsgLimit
-    ? Math.min(100, Math.round((stats.todayMessages / usageSettings.dailyMessageLimit) * 100))
-    : 0;
-  const maxDayTokens = Math.max(1, ...stats.last7Days.map((d) => d.tokens));
+  const usageLogs = (report?.recent ?? []).map(entry => ({
+    ...entry, modelId:entry.model, chatTitle:entry.status === 'rejected' ? 'ردشده بدون هزینه' :
+      entry.status === 'reserved' || entry.status === 'uncertain' ? 'رزرو محافظه‌کارانه' : entry.estimated ? 'مصرف تخمینی' : 'مصرف اعلام‌شدهٔ سرویس'
+  }));
+  const byModel = Object.fromEntries((report?.models ?? []).map(m => [m.model, m]));
+  const last7Days = Array.from({length:7}, (_,i) => {
+    const date = new Date(report?.day ?? new Date().toISOString().slice(0,10));
+    date.setUTCDate(date.getUTCDate() - 6 + i);
+    const dateKey = date.toISOString().slice(0,10);
+    return {dateKey,label:date.toLocaleDateString('fa-IR',{weekday:'short',timeZone:'UTC'}),
+      tokens:report?.days.find(day => day.day === dateKey)?.tokens ?? 0};
+  });
+  const stats = {todayTokens:report?.tokens ?? 0,todayMessages:report?.requests ?? 0,
+    totalTokens:report?.tokens ?? 0, byModel, last7Days};
+  const tokenCap = report?.limits.dailyTokenLimit ?? 0;
+  const messageCap = report?.limits.dailyMessageLimit ?? 0;
+  const hasTokenLimit = !!report;
+  const hasMsgLimit = !!report;
+  const tokenPct = tokenCap ? Math.min(100, Math.round(stats.todayTokens / tokenCap * 100)) : 0;
+  const msgPct = messageCap ? Math.min(100, Math.round(stats.todayMessages / messageCap * 100)) : 0;
+  const maxDayTokens = Math.max(1,...last7Days.map(d=>d.tokens));
 
   const saveLimits = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,19 +81,20 @@ export function UsageView({
           >
             تنظیم سقف روزانه
           </button>
-          {usageLogs.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearLogs}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E0F0] bg-white px-3.5 py-2 text-[12.5px] text-[#6B6480] hover:border-rose-200 hover:text-rose-600 dark:border-[#322C47] dark:bg-[#191625] dark:text-[#A8A1BC]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>پاک‌سازی گزارش</span>
-            </button>
-          )}
+          <button type="button" onClick={onRefresh} className="text-sm text-purple-700">به‌روزرسانی مصرف</button>
         </div>
       </div>
 
+      {error && <p role="alert" className="mb-3 text-rose-600">{error}</p>}
+      {!report && !error && <p role="status">در حال بارگیری گزارش سرور…</p>}
+      {report && <p className="mb-4 text-sm text-[#736B88] dark:text-[#ACA5C0]">
+        سقف مدیر: {formatPersianNumber(report.adminLimits.dailyTokenLimit)} توکن و {formatPersianNumber(report.adminLimits.dailyMessageLimit)} درخواست.
+        باقی‌مانده: {formatPersianNumber(report.remainingTokens)} توکن و {formatPersianNumber(report.remainingRequests)} درخواست.
+        بازنشانی روزانه ساعت ۰۰:۰۰ UTC است. مصرف نمایش‌داده‌شده شامل رزرو درخواست‌های در حال اجرا یا قطع‌شده است.
+        {tokenPct >= 80 && <strong className="block text-amber-700">مصرف به سقف روزانه نزدیک شده است.</strong>}
+      </p>}
+      {report && (report.remainingTokens === 0 || report.remainingRequests === 0) &&
+        <p role="alert" className="mb-4 text-amber-700">سهمیه روزانهٔ حساب تکمیل شده است.</p>}
       {editingLimits && (
         <form
           onSubmit={saveLimits}
@@ -95,6 +107,8 @@ export function UsageView({
             <input
               type="number"
               min={0}
+              max={report?.adminLimits.dailyTokenLimit}
+              step={1}
               value={tokenLimitInput}
               onChange={(e) => setTokenLimitInput(e.target.value)}
               placeholder="پیش‌فرض سرور"
@@ -108,6 +122,8 @@ export function UsageView({
             <input
               type="number"
               min={0}
+              max={report?.adminLimits.dailyMessageLimit}
+              step={1}
               value={msgLimitInput}
               onChange={(e) => setMsgLimitInput(e.target.value)}
               placeholder="پیش‌فرض سرور"
@@ -132,7 +148,9 @@ export function UsageView({
         </form>
       )}
 
-      {/* Claude-like quota progress cards */}
+      <p className="mb-3 text-xs text-[#736B88]">عدد صفر در تنظیم شخصی، سقف تعیین‌شده توسط مدیر را اعمال می‌کند. گزارش سرور با پاک‌کردن گفتگوها تغییر نمی‌کند.</p>
+
+      {/* Quota progress cards */}
       <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="rounded-2xl border border-[#E5E0F0] bg-white p-5 dark:border-[#2C273F] dark:bg-[#181524]">
           <div className="flex items-baseline justify-between gap-2">
@@ -155,7 +173,7 @@ export function UsageView({
             <span>{formatPersianNumber(stats.todayTokens)} توکن مصرف‌شده</span>
             <span>
               {hasTokenLimit
-                ? `سقف: ${formatPersianNumber(usageSettings.dailyTokenLimit)}`
+                ? `سقف: ${formatPersianNumber(tokenCap)}`
                 : 'سقف پیش‌فرض سرور'}
             </span>
           </div>
@@ -180,7 +198,7 @@ export function UsageView({
             <span>{formatPersianNumber(stats.todayMessages)} پیام</span>
             <span>
               {hasMsgLimit
-                ? `سقف: ${formatPersianNumber(usageSettings.dailyMessageLimit)}`
+                ? `سقف: ${formatPersianNumber(messageCap)}`
                 : 'سقف پیش‌فرض سرور'}
             </span>
           </div>
@@ -222,7 +240,7 @@ export function UsageView({
         <div className="rounded-2xl border border-[#E5E0F0] bg-white p-5 lg:col-span-5 dark:border-[#2C273F] dark:bg-[#181524]">
           <div className="mb-4 flex items-center justify-between gap-2">
             <h2 className="text-[14.5px] font-bold text-[#1A1626] dark:text-[#F4F2FA]">
-              تفکیک بر اساس مدل و سطح
+              مصرف امروز بر اساس مدل
             </h2>
             <button
               type="button"
@@ -234,9 +252,9 @@ export function UsageView({
           </div>
           <div className="space-y-3.5">
             {AI_MODELS.filter(
-              (m) => showAllModels || stats.totalTokens === 0 || stats.byModel[m.id].tokens > 0,
+              (m) => showAllModels || stats.totalTokens === 0 || (stats.byModel[m.id]?.tokens ?? 0) > 0,
             ).map((m) => {
-              const entry = stats.byModel[m.id];
+              const entry = stats.byModel[m.id] ?? {tokens:0};
               const share =
                 stats.totalTokens > 0
                   ? Math.round((entry.tokens / stats.totalTokens) * 100)
@@ -291,7 +309,7 @@ export function UsageView({
             <table className="w-full text-right text-[13px]">
               <thead className="border-b border-[#EFEBF7] bg-[#FAF8FE] text-[12px] text-[#6B6480] dark:border-[#262236] dark:bg-[#1C192A] dark:text-[#9F98B4]">
                 <tr>
-                  <th className="px-4 py-2.5 font-medium">عنوان گفت‌وگو</th>
+                  <th className="px-4 py-2.5 font-medium">نوع محاسبه</th>
                   <th className="px-4 py-2.5 font-medium">مدل</th>
                   <th className="px-4 py-2.5 font-medium">ورودی</th>
                   <th className="px-4 py-2.5 font-medium">خروجی</th>

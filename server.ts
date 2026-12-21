@@ -1,3 +1,4 @@
+import { accountLimits, effectiveLimits } from './backend/usage-policy';
 import { openAppDatabase } from './backend/database';
 import { workspaceStore, validWorkspace, MAX_WORKSPACE_BYTES } from './backend/workspace';
 import { configureAuth, currentUser, login, logout, requireUser } from './backend/auth';
@@ -57,6 +58,19 @@ setInterval(() => {
   const cutoff = Date.now() - 60000;
   for (const [ip,times] of requestTimes) if (times.at(-1)! < cutoff) requestTimes.delete(ip);
 }, 60000).unref();
+app.get('/api/usage', (req, res) => {
+  const username = currentUser(req)!;
+  const day = new Date().toISOString().slice(0, 10);
+  const adminLimits = accountLimits(username);
+  const limits = effectiveLimits(adminLimits, workspaces.get(username).state?.usageSettings);
+  const report = ledger.report(day, 'user:' + username);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({day, resetAt: new Date(Date.parse(day) + 86400000).toISOString(),
+    adminLimits, limits, ...report,
+    remainingTokens: Math.max(0, limits.dailyTokenLimit - report.tokens),
+    remainingRequests: Math.max(0, limits.dailyMessageLimit - report.requests)});
+});
+
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const ALLOWED_DOC_MIMES = new Set(['application/pdf']);
 
@@ -269,9 +283,10 @@ function buildContentBlocks(msg: IncomingMessage): Array<Record<string, unknown>
 app.post('/api/article/chat', async (req: Request, res: Response) => {
   const key = process.env.GAPGPT_API_KEY;
   if (!key) { res.status(503).json({ error: 'کلید GapGPT تنظیم نشده است.' }); return; }
-  const ip = req.ip || 'unknown';
+  const username = currentUser(req)!;
+  const client = 'user:' + username;
   const now = Date.now();
-  const recent = (requestTimes.get(ip) || []).filter(t => now - t < 60_000);
+  const recent = (requestTimes.get(client) || []).filter(t => now - t < 60_000);
   if (recent.length >= 12) { res.status(429).json({ error: 'تعداد درخواست‌ها زیاد است. یک دقیقه دیگر تلاش کنید.' }); return; }
   const raw = Array.isArray(req.body?.messages) ? req.body.messages.slice(-12) : [];
   if (!raw.length) { res.status(400).json({ error: 'پیامی برای ارسال وجود ندارد.' }); return; }
@@ -318,17 +333,20 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
   const shortAnswer = /(?:فقط (?:یک کلمه|یک جمله)|پاسخ کوتاه|مختصر|brief answer|one sentence)/i.test(String(last.content || ''));
   const desiredOutput = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
   const day = new Date().toISOString().slice(0, 10);
-  const settings = req.body?.usageSettings;
-  const capped = (value: unknown, maximum: number) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(maximum, value) : maximum;
-  const tokenCap = capped(settings?.dailyTokenLimit, 60000);
-  const requestCap = capped(settings?.dailyMessageLimit, 100);
+  let policy;
+  try {
+    policy = effectiveLimits(accountLimits(username), workspaces.get(username).state?.usageSettings, req.body?.usageSettings);
+  } catch {
+    res.status(503).json({error:'تنظیمات سهمیه حساب معتبر نیست. با مدیر تماس بگیرید.'}); return;
+  }
   const estimatedInput = Math.ceil(inputChars / 3.2);
   if (estimatedInput > limits.inputLimit) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است.' }); return; }
-  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap, Math.max(1000, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 60000));
-  if (!reservation) { res.status(429).json({ error: 'بودجه روزانه برای این درخواست کافی نیست.' }); return; }
+  const reservation = ledger.reserve(day, client, estimatedInput, desiredOutput, policy.dailyTokenLimit, policy.dailyMessageLimit, Math.max(1000, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 60000), model);
+  if (!reservation) {
+    res.status(429).json({error:'بودجه حساب یا سقف مشترک سرویس برای این درخواست کافی نیست.',code:'QUOTA_EXCEEDED'}); return;
+  }
   const outputBudget = reservation.output;
-  recent.push(now); requestTimes.set(ip, recent);
+  recent.push(now); requestTimes.set(client, recent);
   const controller = new AbortController();
   res.on('close', () => controller.abort());
   let upstream: globalThis.Response;
@@ -339,7 +357,7 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
       body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true }, max_tokens: outputBudget }),
     });
   } catch (error) {
-    if (!controller.signal.aborted && !(error instanceof Error && error.name === 'TimeoutError')) reservation.settle(0, false);
+    reservation.uncertain();
     res.status(502).json({ error: 'ارتباط با سرویس مدل برقرار نشد.' }); return;
   }
   if (!upstream.ok || !upstream.body) {
@@ -370,16 +388,22 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
           if (parsed.choices?.[0]?.finish_reason) finished = true;
           const delta = parsed.choices?.[0]?.delta?.content;
           if (typeof delta === 'string') { output += delta; send({ type: 'delta', text: delta }); }
-          if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
+          if (parsed.usage) {
+            const tokens = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+            usage = {inputTokens:tokens(parsed.usage.prompt_tokens),outputTokens:tokens(parsed.usage.completion_tokens)};
+          }
 
       }
     }
     if (!finished || !output.trim()) throw Error();
     const actualInput = usage.inputTokens ?? Math.ceil(inputChars / 3.2);
     const actualOutput = usage.outputTokens ?? approxTokens(output);
-    reservation.settle(actualInput + actualOutput);
+    reservation.settle(actualInput + actualOutput, true, {
+      inputTokens:actualInput, outputTokens:actualOutput,
+      estimated: usage.inputTokens === undefined || usage.outputTokens === undefined
+    });
     send({ type: 'done', model, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
-  } catch { if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
+  } catch { reservation.uncertain(); if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
   finally { res.end(); reader.releaseLock(); }
 });
 

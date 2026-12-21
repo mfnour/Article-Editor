@@ -1,3 +1,34 @@
+// backend/usage-policy.ts
+import { readFileSync } from "node:fs";
+function accountLimits(username) {
+  const users = JSON.parse(readFileSync("users", "utf8"));
+  const user = users.find((item) => item.username === username);
+  if (!user) throw Error("Account not found");
+  const limits = user.limits ?? {};
+  const read2 = (field, fallback) => {
+    const value = limits[field];
+    if (value === void 0) return fallback;
+    if (!Number.isSafeInteger(value) || value < 0) throw Error("Invalid account limits");
+    return value;
+  };
+  return {
+    dailyTokenLimit: read2("dailyTokenLimit", 6e4),
+    dailyMessageLimit: read2("dailyMessageLimit", 100)
+  };
+}
+function effectiveLimits(admin, ...preferences) {
+  const result = { ...admin };
+  for (const settings of preferences) {
+    for (const field of ["dailyTokenLimit", "dailyMessageLimit"]) {
+      const value = settings?.[field];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+        result[field] = Math.min(result[field], value);
+      }
+    }
+  }
+  return result;
+}
+
 // backend/database.ts
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
@@ -56,14 +87,14 @@ function workspaceStore(db) {
 }
 
 // backend/auth.ts
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 var database;
 function configureAuth(db) {
   database = db;
 }
 var digest = (value) => createHash("sha256").update(value).digest("hex");
-var readUsers = () => JSON.parse(readFileSync(userFile, "utf8"));
+var readUsers = () => JSON.parse(readFileSync2(userFile, "utf8"));
 var credential = (user) => digest(user.salt + ":" + user.hash);
 var attempts = /* @__PURE__ */ new Map();
 var userFile = "users";
@@ -136,6 +167,7 @@ function logout(req, res) {
 
 // backend/quota.ts
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { mkdirSync as mkdirSync2 } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 function openQuotaLedger(file) {
@@ -146,32 +178,88 @@ function openQuotaLedger(file) {
     CREATE TABLE IF NOT EXISTS daily_usage (
       day TEXT NOT NULL, client TEXT NOT NULL, tokens INTEGER NOT NULL, requests INTEGER NOT NULL,
       PRIMARY KEY(day, client)
-    )
+    );
+    CREATE TABLE IF NOT EXISTS usage_requests (
+      id TEXT PRIMARY KEY, day TEXT NOT NULL, client TEXT NOT NULL, model TEXT NOT NULL,
+      timestamp TEXT NOT NULL, tokens INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL, status TEXT NOT NULL, estimated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS usage_client_day ON usage_requests(client, day, timestamp);
   `);
   const read2 = db.prepare("SELECT tokens, requests FROM daily_usage WHERE day = ? AND client = ?");
   const reserve = db.prepare(`INSERT INTO daily_usage VALUES (?, ?, ?, 1)
     ON CONFLICT(day, client) DO UPDATE SET tokens = tokens + excluded.tokens, requests = requests + 1`);
   const adjust = db.prepare("UPDATE daily_usage SET tokens = max(0,tokens + ?), requests = max(0,requests + ?) WHERE day = ? AND client = ?");
-  const prune = db.prepare("DELETE FROM daily_usage WHERE day < ?");
   return {
-    reserve(day, client, input, desired, cap, requestCap, globalCap = Number.MAX_SAFE_INTEGER) {
+    report(day, client) {
+      const row = read2.get(day, client);
+      const models = db.prepare(`SELECT model, sum(tokens) AS tokens, count(*) AS requests
+        FROM usage_requests WHERE client=? AND day=? AND status <> 'rejected' GROUP BY model ORDER BY tokens DESC`).all(client, day);
+      const recent = db.prepare(`SELECT id, model, timestamp, tokens, input_tokens AS inputTokens,
+        output_tokens AS outputTokens, status, estimated
+        FROM usage_requests WHERE client=? ORDER BY timestamp DESC, rowid DESC LIMIT 50`).all(client);
+      const days = db.prepare(`SELECT day, tokens, requests FROM daily_usage
+        WHERE client=? AND day >= date(?, '-6 days') AND day <= ? ORDER BY day`).all(client, day, day);
+      return {
+        tokens: Number(row?.tokens ?? 0),
+        requests: Number(row?.requests ?? 0),
+        models,
+        recent,
+        days
+      };
+    },
+    reserve(day, client, input, desired, cap, requestCap, globalCap = Number.MAX_SAFE_INTEGER, model2 = "unknown") {
       db.exec("BEGIN IMMEDIATE");
       try {
-        prune.run(day);
         const row = read2.get(day, client);
         const global = read2.get(day, "*");
-        const output = Math.min(desired, cap - Number(row?.tokens ?? 0) - input, globalCap - Number(global?.tokens ?? 0) - input);
+        const output = Math.min(
+          desired,
+          cap - Number(row?.tokens ?? 0) - input,
+          globalCap - Number(global?.tokens ?? 0) - input
+        );
         if (output < 1 || Number(row?.requests ?? 0) >= requestCap) {
           db.exec("COMMIT");
           return null;
         }
+        const id = randomUUID();
         reserve.run(day, client, input + output);
         reserve.run(day, "*", input + output);
+        db.prepare("INSERT INTO usage_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)").run(id, day, client, model2, (/* @__PURE__ */ new Date()).toISOString(), input + output, input, output, "reserved");
         db.exec("COMMIT");
-        return { output, settle(tokens, charged = true) {
-          adjust.run(tokens - input - output, charged ? 0 : -1, day, client);
-          adjust.run(tokens - input - output, charged ? 0 : -1, day, "*");
-        } };
+        return {
+          output,
+          settle(tokens, charged = true, details) {
+            if (!Number.isSafeInteger(tokens) || tokens < 0) throw Error("Invalid token usage");
+            db.exec("BEGIN IMMEDIATE");
+            try {
+              const request = db.prepare("SELECT status FROM usage_requests WHERE id=?").get(id);
+              if (request?.status !== "reserved") {
+                db.exec("COMMIT");
+                return;
+              }
+              const total = charged ? tokens : 0;
+              adjust.run(total - input - output, charged ? 0 : -1, day, client);
+              adjust.run(total - input - output, charged ? 0 : -1, day, "*");
+              db.prepare(`UPDATE usage_requests SET tokens=?, input_tokens=?, output_tokens=?,
+                status=?, estimated=? WHERE id=?`).run(
+                total,
+                charged ? details?.inputTokens ?? total : 0,
+                charged ? details?.outputTokens ?? 0 : 0,
+                charged ? "completed" : "rejected",
+                details?.estimated === false ? 0 : 1,
+                id
+              );
+              db.exec("COMMIT");
+            } catch (error) {
+              db.exec("ROLLBACK");
+              throw error;
+            }
+          },
+          uncertain() {
+            db.prepare("UPDATE usage_requests SET status='uncertain' WHERE id=? AND status='reserved'").run(id);
+          }
+        };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
@@ -303,6 +391,23 @@ setInterval(() => {
   const cutoff = Date.now() - 6e4;
   for (const [ip, times] of requestTimes) if (times.at(-1) < cutoff) requestTimes.delete(ip);
 }, 6e4).unref();
+app.get("/api/usage", (req, res) => {
+  const username = currentUser(req);
+  const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const adminLimits = accountLimits(username);
+  const limits = effectiveLimits(adminLimits, workspaces.get(username).state?.usageSettings);
+  const report = ledger.report(day, "user:" + username);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    day,
+    resetAt: new Date(Date.parse(day) + 864e5).toISOString(),
+    adminLimits,
+    limits,
+    ...report,
+    remainingTokens: Math.max(0, limits.dailyTokenLimit - report.tokens),
+    remainingRequests: Math.max(0, limits.dailyMessageLimit - report.requests)
+  });
+});
 var ALLOWED_IMAGE_MIMES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 var ALLOWED_DOC_MIMES = /* @__PURE__ */ new Set(["application/pdf"]);
 function approxTokens(text) {
@@ -477,9 +582,10 @@ app.post("/api/article/chat", async (req, res) => {
     res.status(503).json({ error: "\u06A9\u0644\u06CC\u062F GapGPT \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A." });
     return;
   }
-  const ip = req.ip || "unknown";
+  const username = currentUser(req);
+  const client = "user:" + username;
   const now = Date.now();
-  const recent = (requestTimes.get(ip) || []).filter((t) => now - t < 6e4);
+  const recent = (requestTimes.get(client) || []).filter((t) => now - t < 6e4);
   if (recent.length >= 12) {
     res.status(429).json({ error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627 \u0632\u06CC\u0627\u062F \u0627\u0633\u062A. \u06CC\u06A9 \u062F\u0642\u06CC\u0642\u0647 \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F." });
     return;
@@ -534,23 +640,26 @@ app.post("/api/article/chat", async (req, res) => {
   const shortAnswer = /(?:فقط (?:یک کلمه|یک جمله)|پاسخ کوتاه|مختصر|brief answer|one sentence)/i.test(String(last.content || ""));
   const desiredOutput = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
   const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const settings = req.body?.usageSettings;
-  const capped = (value, maximum) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.min(maximum, value) : maximum;
-  const tokenCap = capped(settings?.dailyTokenLimit, 6e4);
-  const requestCap = capped(settings?.dailyMessageLimit, 100);
+  let policy;
+  try {
+    policy = effectiveLimits(accountLimits(username), workspaces.get(username).state?.usageSettings, req.body?.usageSettings);
+  } catch {
+    res.status(503).json({ error: "\u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0647\u0645\u06CC\u0647 \u062D\u0633\u0627\u0628 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A. \u0628\u0627 \u0645\u062F\u06CC\u0631 \u062A\u0645\u0627\u0633 \u0628\u06AF\u06CC\u0631\u06CC\u062F." });
+    return;
+  }
   const estimatedInput = Math.ceil(inputChars / 3.2);
   if (estimatedInput > limits.inputLimit) {
     res.status(413).json({ error: "\u0645\u062A\u0646 \u06AF\u0641\u062A\u06AF\u0648 \u0627\u0632 \u0633\u0642\u0641 \u0627\u06CC\u0646 \u0645\u062F\u0644 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A." });
     return;
   }
-  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap, Math.max(1e3, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 6e4));
+  const reservation = ledger.reserve(day, client, estimatedInput, desiredOutput, policy.dailyTokenLimit, policy.dailyMessageLimit, Math.max(1e3, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 6e4), model2);
   if (!reservation) {
-    res.status(429).json({ error: "\u0628\u0648\u062F\u062C\u0647 \u0631\u0648\u0632\u0627\u0646\u0647 \u0628\u0631\u0627\u06CC \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A." });
+    res.status(429).json({ error: "\u0628\u0648\u062F\u062C\u0647 \u062D\u0633\u0627\u0628 \u06CC\u0627 \u0633\u0642\u0641 \u0645\u0634\u062A\u0631\u06A9 \u0633\u0631\u0648\u06CC\u0633 \u0628\u0631\u0627\u06CC \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A.", code: "QUOTA_EXCEEDED" });
     return;
   }
   const outputBudget = reservation.output;
   recent.push(now);
-  requestTimes.set(ip, recent);
+  requestTimes.set(client, recent);
   const controller = new AbortController();
   res.on("close", () => controller.abort());
   let upstream;
@@ -562,7 +671,7 @@ app.post("/api/article/chat", async (req, res) => {
       body: JSON.stringify({ model: model2, messages, stream: true, stream_options: { include_usage: true }, max_tokens: outputBudget })
     });
   } catch (error) {
-    if (!controller.signal.aborted && !(error instanceof Error && error.name === "TimeoutError")) reservation.settle(0, false);
+    reservation.uncertain();
     res.status(502).json({ error: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 \u0645\u062F\u0644 \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F." });
     return;
   }
@@ -605,15 +714,23 @@ app.post("/api/article/chat", async (req, res) => {
           output += delta;
           send({ type: "delta", text: delta });
         }
-        if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
+        if (parsed.usage) {
+          const tokens = (value2) => typeof value2 === "number" && Number.isSafeInteger(value2) && value2 >= 0 ? value2 : void 0;
+          usage = { inputTokens: tokens(parsed.usage.prompt_tokens), outputTokens: tokens(parsed.usage.completion_tokens) };
+        }
       }
     }
     if (!finished || !output.trim()) throw Error();
     const actualInput = usage.inputTokens ?? Math.ceil(inputChars / 3.2);
     const actualOutput = usage.outputTokens ?? approxTokens(output);
-    reservation.settle(actualInput + actualOutput);
+    reservation.settle(actualInput + actualOutput, true, {
+      inputTokens: actualInput,
+      outputTokens: actualOutput,
+      estimated: usage.inputTokens === void 0 || usage.outputTokens === void 0
+    });
     send({ type: "done", model: model2, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
   } catch {
+    reservation.uncertain();
     if (!controller.signal.aborted) send({ type: "error", error: "\u062C\u0631\u06CC\u0627\u0646 \u067E\u0627\u0633\u062E \u0645\u062F\u0644 \u0642\u0637\u0639 \u0634\u062F." });
   } finally {
     res.end();

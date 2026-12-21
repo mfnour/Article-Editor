@@ -17,6 +17,7 @@ import type {
   StoredAppState,
   UsageLogEntry,
   UsageSettings,
+  ServerUsage,
 } from './types';
 import { DEFAULT_MODEL_ID, getModelConfig } from './data/defaults';
 import {
@@ -38,6 +39,16 @@ import { BrandAvatar } from './components/BrandAvatar';
 
 export default function App({ initialState, client, onReload, onLogout }: { initialState: StoredAppState; client: WorkspaceClient; onReload: () => Promise<void>; onLogout: () => Promise<void> }) {
   const [state, setState] = useState(initialState);
+  const [serverUsage, setServerUsage] = useState<ServerUsage | null>(null);
+  const [usageError, setUsageError] = useState('');
+  async function refreshUsage() {
+    try {
+      const response = await fetch('/api/usage', {cache:'no-store'});
+      const body = await response.json();
+      if (!response.ok) throw Error(body.error || 'بارگیری مصرف ناموفق بود.');
+      setServerUsage(body); setUsageError('');
+    } catch (error) { setUsageError(error instanceof Error ? error.message : 'ارتباط ناموفق بود.'); }
+  }
   const [view, setView] = useState<AppView>('chat');
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
   const [sidebarCollapsedDesktop, setSidebarCollapsedDesktop] = useState(false);
@@ -76,6 +87,12 @@ export default function App({ initialState, client, onReload, onLogout }: { init
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    if (!isStreaming) void refreshUsage();
+    const timer = view === 'usage' ? setInterval(() => void refreshUsage(), 15000) : undefined;
+    return () => clearInterval(timer);
+  }, [isStreaming, state.usageSettings, view]);
+
   // Sync dark mode class on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
@@ -98,6 +115,10 @@ export default function App({ initialState, client, onReload, onLogout }: { init
     window.addEventListener('pagehide', flush);
     return () => { clearTimeout(timer); window.removeEventListener('pagehide', flush); };
   }, [state, retry, client, leaving]);
+  useEffect(() => {
+    if (saveStatus === 'ذخیره شد') void refreshUsage();
+  }, [saveStatus, state.usageSettings]);
+
   async function leave() {
     if (isStreaming || leaving) return;
     setLeaving(true);
@@ -547,6 +568,7 @@ export default function App({ initialState, client, onReload, onLogout }: { init
                 activeChatId: prev.activeChatId === id ? null : prev.activeChatId,
               }))
             }
+            serverUsage={serverUsage}
             usageLogs={state.usageLogs}
             usageSettings={state.usageSettings}
             theme={state.theme}
@@ -589,6 +611,7 @@ export default function App({ initialState, client, onReload, onLogout }: { init
                 activeChatId: prev.activeChatId === id ? null : prev.activeChatId,
               }))
             }
+            serverUsage={serverUsage}
             usageLogs={state.usageLogs}
             usageSettings={state.usageSettings}
             theme={state.theme}
@@ -791,12 +814,13 @@ export default function App({ initialState, client, onReload, onLogout }: { init
 
               {view === 'usage' && (
                 <UsageView
-                  usageLogs={state.usageLogs}
+                  report={serverUsage}
+                  error={usageError}
+                  onRefresh={refreshUsage}
                   usageSettings={state.usageSettings}
                   onUpdateSettings={(usageSettings: UsageSettings) =>
                     setState((prev) => ({ ...prev, usageSettings }))
                   }
-                  onClearLogs={() => setState((prev) => ({ ...prev, usageLogs: [] }))}
                 />
               )}
             </main>

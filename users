@@ -2,6 +2,10 @@
   {
     "username": "younes",
     "salt": "ee7b0c8c59e98c77ad3c328d60ee2e93",
-    "hash": "d0a54c88d3d788236e838e7e100eeaee8f3b884e0172aa30cbe3018f85bf0f7aa045224ff7dbbf67ada66fc2bf62c9c4275610f2f3f9a2c83e35a3d05efaa04c"
+    "hash": "d0a54c88d3d788236e838e7e100eeaee8f3b884e0172aa30cbe3018f85bf0f7aa045224ff7dbbf67ada66fc2bf62c9c4275610f2f3f9a2c83e35a3d05efaa04c",
+    "limits": {
+      "dailyTokenLimit": 60000,
+      "dailyMessageLimit": 100
+    }
   }
 ]
