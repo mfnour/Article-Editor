@@ -1,0 +1,245 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Vazirmatn", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-violet-brand: #6d28d9;
+  --color-violet-brand-hover: #5b21b6;
+  --color-violet-brand-soft: #f3effe;
+  --color-violet-ink: #4c1d95;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    direction: rtl;
+    text-align: right;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle custom scrollbars for calm editorial workspace */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(109, 40, 217, 0.16);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(109, 40, 217, 0.32);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(167, 139, 250, 0.2);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(167, 139, 250, 0.38);
+}
+
+/* Markdown academic prose styling */
+.article-prose {
+  font-size: 0.95rem;
+  line-height: 1.9;
+  color: inherit;
+}
+
+.article-prose h1 {
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.45;
+  margin-top: 1.25rem;
+  margin-bottom: 0.65rem;
+  text-wrap: balance;
+}
+
+.article-prose h2 {
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.5;
+  margin-top: 1.15rem;
+  margin-bottom: 0.5rem;
+  border-bottom: 1px solid rgba(109, 40, 217, 0.14);
+  padding-bottom: 0.25rem;
+}
+
+.article-prose h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin-top: 0.95rem;
+  margin-bottom: 0.35rem;
+}
+
+.article-prose p {
+  margin-bottom: 0.85rem;
+}
+
+.article-prose ul,
+.article-prose ol {
+  margin-bottom: 0.85rem;
+  padding-inline-start: 1.4rem;
+}
+
+.article-prose ul {
+  list-style-type: disc;
+}
+
+.article-prose ol {
+  list-style-type: decimal;
+}
+
+.article-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.article-prose blockquote {
+  margin: 0.9rem 0;
+  padding: 0.65rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(109, 40, 217, 0.16);
+  background: rgba(109, 40, 217, 0.04);
+}
+
+.dark .article-prose blockquote {
+  border-color: rgba(167, 139, 250, 0.2);
+  background: rgba(124, 58, 237, 0.08);
+}
+
+.article-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: rgba(109, 40, 217, 0.08);
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+  direction: ltr;
+  unicode-bidi: embed;
+}
+
+.dark .article-prose code {
+  background: rgba(167, 139, 250, 0.15);
+}
+
+.article-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  line-height: 1.6;
+  direction: ltr;
+  text-align: left;
+  overflow-x: auto;
+  padding: 0.9rem 1rem;
+  border-radius: 0.65rem;
+  background: #171522;
+  color: #ede9fe;
+  margin: 0.9rem 0;
+}
+
+.article-prose pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.article-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9rem 0;
+  font-size: 0.87rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.article-prose th,
+.article-prose td {
+  border: 1px solid rgba(24, 22, 34, 0.12);
+  padding: 0.45rem 0.7rem;
+  text-align: right;
+}
+
+.dark .article-prose th,
+.dark .article-prose td {
+  border-color: rgba(241, 239, 248, 0.14);
+}
+
+.article-prose th {
+  font-weight: 600;
+  background: rgba(109, 40, 217, 0.05);
+}
+
+.dark .article-prose th {
+  background: rgba(167, 139, 250, 0.08);
+}
+
+.article-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(24, 22, 34, 0.1);
+  margin: 1.25rem 0;
+}
+
+/* Dedicated print layout for pixel-perfect RTL Persian PDF export */
+@media print {
+  @page {
+    size: A4;
+    margin: 20mm 18mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+    direction: rtl !important;
+    font-family: "Vazirmatn", sans-serif !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .article-prose h1,
+  .article-prose h2,
+  .article-prose h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .article-prose table,
+  .article-prose blockquote,
+  .article-prose pre {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+.print-only {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

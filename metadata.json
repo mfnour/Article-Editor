@@ -1,0 +1,6 @@
+{
+  "name": "Chat Article — چت آرتیکل",
+  "description": "پلتفرم هوش مصنوعی راست‌چین برای تولید، ویرایش، بازنویسی و تطبیق مقالات علمی با ساختار مجلات معتبر، همراه با مدیریت کتابخانه، مهارت‌ها و خروجی استاندارد Word و PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
