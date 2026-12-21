@@ -94,8 +94,7 @@ export function SkillsView({
 Content-Type: application/json
 
 {
-  "model": "gemini-helium",
-  "thinkingLevel": "high",
+  "autoModel": true,
   "systemInstruction": "<combined active .md skills content>",
   "messages": [
     { "role": "user", "content": "Rewrite draft to match target journal template." }

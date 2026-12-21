@@ -1,3 +1,4 @@
+import { checkJournalCompliance } from './articleLogic';
 import type { JournalProfile } from '../types';
 
 const wordList = (text: string) => text.match(/[\p{L}\p{N}]+(?:[\u200c'-][\p{L}\p{N}]+)*/gu) || [];
@@ -12,7 +13,7 @@ export function analyzeReadabilityAndTone(text: string) {
   const paragraphs = text.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
   const longSentenceSamples = sentences.filter(s => wordList(s).length > 35).slice(0, 5);
   const informalHits = hits(text, ['خیلی', 'یه', 'چیز', 'می‌خوام', 'باید بگم', 'اصلاً', 'عالیه']);
-  const hedgingHits = count(text, /\b(?:احتمالاً|احتمالا|شاید|به نظر می‌رسد|نشان می‌دهد|ممکن است|suggests?|may|might)\b/giu);
+  const hedgingHits = count(text, /(?<![\p{L}\p{M}])(?:احتمالاً|احتمالا|شاید|به نظر می‌رسد|نشان می‌دهد|ممکن است|suggests?|may|might)(?![\p{L}\p{M}])/giu);
   const avgWordsPerSentence = Math.round(words.length / Math.max(1, sentences.length));
   const academicScore = words.length === 0 ? 0 : Math.max(0, Math.min(100,
     85 - informalHits.reduce((sum, h) => sum + h.count * 8, 0) - longSentenceSamples.length * 5 -
@@ -44,7 +45,7 @@ export function analyzeWordStatsAndRepetition(text: string) {
   for (const word of words) if (word.length > 2 && !stop.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
   const uniqueWordCount = new Set(words).size;
   return { wordCount: words.length, charWithSpaces: text.length, headingCount: count(text, /^\s{0,3}#{1,6}\s+.+$/gm),
-    listItemCount: count(text, /^\s*(?:[-*•]|\d+[.)])\s+.+$/gm), tableCount: count(text, /^\s*\|.+\|\s*$/gm),
+    listItemCount: count(text, /^\s*(?:[-*•]|\d+[.)])\s+.+$/gm), tableCount: count(text, /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/gm),
     uniqueWordCount, lexicalDiversityPct: Math.round(100 * uniqueWordCount / Math.max(1, words.length)),
     topRepeatedWords: [...counts].filter(([,n]) => n > 1).sort((a,b) => b[1]-a[1]).slice(0, 12).map(([word,count]) => ({word,count})) };
 }
@@ -53,15 +54,15 @@ export function analyzeClaimsAndPlaceholders(text: string) {
   const absoluteClaims = hits(text, ['همیشه', 'هرگز', 'قطعاً', 'بدون شک', 'ثابت می‌کند', '100%', 'always', 'never', 'proves']);
   const placeholders = [...new Set(text.match(/\[(?:TODO|TBD|REF|CITATION|نیازمند منبع|منبع)\]|\b(?:TODO|TBD|FIXME)\b|\{\{[^}]+\}\}/giu) || [])];
   const statisticalMentions = hits(text, ['p <', 'p =', 'CI', 'SD', 'AUC', 'n=']).map(({term,count})=>({pattern:term,count}));
-  const figureTableRefs = count(text, /(?:شکل|جدول|Figure|Table)\s*\d+/giu);
+  const figureTableRefs = count(text, /(?:شکل|جدول|Figure|Table)\s*\p{N}+/giu);
   return { absoluteClaims, placeholders, statisticalMentions, figureTableRefs };
 }
 
 export function analyzePersianOrthography(text: string) {
   const arabicYehCount = count(text, /ي/g), arabicKafCount = count(text, /ك/g);
-  const missingZwnjMiCount = count(text, /(?:^|\s)(?:می|نمی)\s+(?=[آ-ی])/gu);
-  const missingZwnjPluralCount = count(text, /[آ-ی]\s+ها(?:ی|‌ی)?(?=\s|$|[،.;!؟])/gu);
-  const spacingIssueCount = count(text, / {2,}|\s+[،؛:.!?؟]/gu);
+  const missingZwnjMiCount = count(text, /(?:^|\s)(?:می|نمی) +(?=[آ-ی])/gu);
+  const missingZwnjPluralCount = count(text, /[آ-ی] +ها(ی|‌ی)?(?=\s|$|[،.;!؟])/gu);
+  const spacingIssueCount = count(text, / {2,}| +[،؛:.!?؟]/gu);
   const issues = [
     {id:'yeh',label:'حرف «ي» عربی',count:arabicYehCount,suggestion:'با «ی» فارسی جایگزین کنید.'},
     {id:'kaf',label:'حرف «ك» عربی',count:arabicKafCount,suggestion:'با «ک» فارسی جایگزین کنید.'},
@@ -74,22 +75,23 @@ export function analyzePersianOrthography(text: string) {
 
 export function autoFixPersianOrthography(text: string) {
   return text.replaceAll('ي','ی').replaceAll('ك','ک')
-    .replace(/(^|\s)(می|نمی)\s+(?=[آ-ی])/gu,'$1$2‌')
-    .replace(/([آ-ی])\s+ها(?:ی|‌ی)?(?=\s|$|[،.;!؟])/gu,'$1‌ها')
-    .replace(/ {2,}/g,' ').replace(/\s+([،؛:.!?؟])/gu,'$1');
+    .replace(/(^|\s)(می|نمی) +(?=[آ-ی])/gu,'$1$2‌')
+    .replace(/([آ-ی]) +ها(ی|‌ی)?(?=\s|$|[،.;!؟])/gu,'$1‌ها$2')
+    .replace(/ {2,}/g,' ').replace(/ +([،؛:.!?؟])/gu,'$1');
 }
 
 export function evaluateSubmissionChecklist(text: string, journal?: JournalProfile) {
   const abstract = analyzeAbstractAndKeywords(text, journal?.abstractWordLimit || 0);
   const wordCount = wordList(text).length;
   const sections = journal?.sections || [];
+  const covered = checkJournalCompliance(text, journal).coveredSections;
   const items = [
     {id:'title',label:'عنوان مقاله',passed:/^\s*(?:#{1,2}\s+)?[^\n]{8,160}\n/u.test(text),note:'عنوان روشن در ابتدای متن'},
     {id:'abstract',label:'چکیده',passed:abstract.found && !abstract.isOverLimit,note:'چکیده موجود و در محدوده مجله'},
     {id:'keywords',label:'کلیدواژه‌ها',passed:abstract.keywordCount >= 3 && abstract.keywordCount <= 8,note:'بین ۳ تا ۸ کلیدواژه'},
     {id:'references',label:'فهرست منابع',passed:/^\s*#{0,3}\s*(?:منابع|References)\s*$/im.test(text),note:'بخش منابع با عنوان مشخص'},
-    {id:'length',label:'طول مقاله',passed:!journal?.wordLimit || wordCount <= journal.wordLimit,note:'مطابق سقف واژگان مجله'},
-    ...sections.map((name,i)=>({id:`section-${i}`,label:`بخش ${name}`,passed:text.includes(name),note:'بخش الزامی مجله'})),
+    {id:'length',label:'طول مقاله',passed:wordCount > 0 && (!journal?.wordLimit || wordCount <= journal.wordLimit),note:'مطابق سقف واژگان مجله'},
+    ...sections.map((name,i)=>({id:`section-${i}`,label:`بخش ${name}`,passed:covered.includes(name),note:'بخش الزامی مجله'})),
   ];
   const passedCount = items.filter(item => item.passed).length;
   return {items,passedCount,readinessPct:Math.round(100*passedCount/Math.max(1,items.length))};

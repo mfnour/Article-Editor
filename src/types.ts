@@ -3,7 +3,7 @@ export type PowerTier = 'عالی' | 'خوب' | 'متوسط' | 'سبک' | 'کم'
 export type AppView = 'chat' | 'libraries' | 'journals' | 'skills' | 'citations' | 'usage';
 export interface AIModelConfig { id: string; apiModel: string; name: string; coreUseCase: string; intelligenceLevel: string; powerTier: PowerTier; powerRank: 1 | 2 | 3 | 4 | 5; quotaMultiplier: number; thinkingLevel?: string; inputLimit: number; outputLimit: number; vision: boolean; }
 export interface ChatAttachment { id: string; name: string; mimeType: string; kind: 'image' | 'pdf' | 'document' | 'spreadsheet' | 'note'; data?: string; extractedText?: string; size?: number; previewUrl?: string; }
-export interface ChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; attachments?: ChatAttachment[]; modelId?: string; error?: boolean; }
+export interface ChatMessage { draft?: { title: string; content: string }; id: string; role: 'user' | 'assistant'; content: string; createdAt: string; attachments?: ChatAttachment[]; modelId?: string; error?: boolean; }
 export interface ChatSession { id: string; title: string; modelId: string; autoModel?: boolean; messages: ChatMessage[]; createdAt: string; updatedAt: string; libraryId?: string; categoryId?: string; journalId?: string; formatId?: string; levelId?: string; articleTypeId?: string; }
 export interface JournalProfile { id: string; name: string; publisher: string; discipline: string; citationStyle: string; wordLimit: number; abstractWordLimit: number; sections: string[]; constraints: string; template: string; [key: string]: any; }
 export interface ArticleFormatProfile { id: string; name: string; structure: string; [key: string]: any; }

@@ -67,7 +67,7 @@ interface ChatViewProps {
   onSendMessage: (text: string, attachments: ChatAttachment[]) => void;
   onStopStreaming: () => void;
   onRegenerateLast: () => void;
-  onOpenArtifact: (title: string, content: string) => void;
+  onOpenArtifact: (messageId: string) => void;
   onPrintPdf: (title: string, content: string) => void;
   onNavigateView: (view: 'journals' | 'skills' | 'libraries') => void;
 }
@@ -217,7 +217,7 @@ export function ChatView({
       {/* Drag overlay */}
       {isDragging && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[#F5F1FE]/92 text-[14px] font-semibold text-[#5B21B6] dark:bg-[#231B3A]/92 dark:text-[#DDD6FE]">
-          فایل‌ها را اینجا رها کنید (Word, PDF, اکسل، تصویر، نوت)
+          فایل‌ها را اینجا رها کنید (Word, اکسل، تصویر، نوت)
         </div>
       )}
 
@@ -229,9 +229,9 @@ export function ChatView({
               key={att.id}
               className="flex items-center gap-2 rounded-xl border border-[#E5E0F0] bg-[#FAF8FE] py-1 pr-2.5 pl-1.5 text-[12px] text-[#2B263D] dark:border-[#322C47] dark:bg-[#221E32] dark:text-[#E5E1F2]"
             >
-              {att.kind === 'image' && att.previewUrl ? (
+              {att.kind === 'image' && (att.previewUrl || att.data) ? (
                 <img
-                  src={att.previewUrl}
+                  src={att.previewUrl || 'data:' + att.mimeType + ';base64,' + att.data}
                   alt={att.name}
                   className="h-6 w-6 rounded-md object-cover"
                 />
@@ -491,15 +491,15 @@ export function ChatView({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.doc,.docx,.xlsx,.xls,.csv,.txt,.md,.rtf,.tex,.json,image/*"
+            accept=".docx,.xlsx,.xls,.csv,.txt,.md,.rtf,.tex,.json,image/png,image/jpeg,image/webp,image/gif"
             onChange={(e) => e.target.files && handleFiles(e.target.files)}
             className="hidden"
           />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            aria-label="آپلود فایل (Word, PDF, Excel, تصویر, نوت)"
-            title="آپلود فایل (Word، PDF، اکسل، تصویر، نوت)"
+            aria-label="آپلود فایل (Word, Excel, تصویر, نوت)"
+            title="آپلود فایل (Word، اکسل، تصویر، نوت)"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5C5570] transition-colors hover:bg-[#F1ECFC] hover:text-[#6D28D9] dark:text-[#A9A2BD] dark:hover:bg-[#27213B] dark:hover:text-[#C4B5FD]"
           >
             <Paperclip className="h-4 w-4" />
@@ -752,7 +752,7 @@ export function ChatView({
 
                       <button
                         type="button"
-                        onClick={() => onOpenArtifact(chat.title, msg.content)}
+                        onClick={() => onOpenArtifact(msg.id)}
                         className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-[#F1ECFC] hover:text-[#5B21B6] dark:hover:bg-[#241E38] dark:hover:text-[#DDD6FE]"
                       >
                         <PanelLeftOpen className="h-3.5 w-3.5" />

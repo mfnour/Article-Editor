@@ -1,3 +1,47 @@
+// backend/quota.ts
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+function openQuotaLedger(file) {
+  mkdirSync(dirname(file), { recursive: true, mode: 448 });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS daily_usage (
+      day TEXT NOT NULL, client TEXT NOT NULL, tokens INTEGER NOT NULL, requests INTEGER NOT NULL,
+      PRIMARY KEY(day, client)
+    )
+  `);
+  const read2 = db.prepare("SELECT tokens, requests FROM daily_usage WHERE day = ? AND client = ?");
+  const reserve = db.prepare(`INSERT INTO daily_usage VALUES (?, ?, ?, 1)
+    ON CONFLICT(day, client) DO UPDATE SET tokens = tokens + excluded.tokens, requests = requests + 1`);
+  const adjust = db.prepare("UPDATE daily_usage SET tokens = max(0,tokens + ?), requests = max(0,requests + ?) WHERE day = ? AND client = ?");
+  const prune = db.prepare("DELETE FROM daily_usage WHERE day < ?");
+  return {
+    reserve(day, client, input, desired, cap, requestCap) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        prune.run(day);
+        const row = read2.get(day, client);
+        const output = Math.min(desired, cap - Number(row?.tokens ?? 0) - input);
+        if (output < 1 || Number(row?.requests ?? 0) >= requestCap) {
+          db.exec("COMMIT");
+          return null;
+        }
+        reserve.run(day, client, input + output);
+        db.exec("COMMIT");
+        return { output, settle(tokens, charged = true) {
+          adjust.run(tokens - input - output, charged ? 0 : -1, day, client);
+        } };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    close: () => db.close()
+  };
+}
+
 // server.ts
 import dotenv from "dotenv";
 import express from "express";
@@ -74,7 +118,11 @@ var isProd = process.env.NODE_ENV === "production";
 app.use(express.json({ limit: "25mb" }));
 var MODEL_LIMITS = new Map(AI_MODELS.map((m) => [m.id, m]));
 var requestTimes = /* @__PURE__ */ new Map();
-var dailyUsage = /* @__PURE__ */ new Map();
+var ledger = openQuotaLedger(process.env.QUOTA_DB_PATH || ".runtime/usage.sqlite");
+setInterval(() => {
+  const cutoff = Date.now() - 6e4;
+  for (const [ip, times] of requestTimes) if (times.at(-1) < cutoff) requestTimes.delete(ip);
+}, 6e4).unref();
 var ALLOWED_IMAGE_MIMES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 var ALLOWED_DOC_MIMES = /* @__PURE__ */ new Set(["application/pdf"]);
 function approxTokens(text) {
@@ -122,6 +170,10 @@ app.post("/api/files/parse", async (req, res) => {
     if (ext === ".docx" || mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
       const result = await mammoth.extractRawText({ buffer });
       const text = result.value.trim().slice(0, 12e4);
+      if (!text) {
+        res.status(422).json({ error: "\u0641\u0627\u06CC\u0644 Word \u0645\u062A\u0646 \u0642\u0627\u0628\u0644 \u062E\u0648\u0627\u0646\u062F\u0646 \u0646\u062F\u0627\u0631\u062F." });
+        return;
+      }
       res.json({
         name: rawName,
         kind: "document",
@@ -130,12 +182,15 @@ app.post("/api/files/parse", async (req, res) => {
       return;
     }
     if (ext === ".xlsx" || ext === ".xls" || ext === ".csv" || mimeType.includes("spreadsheet") || mimeType === "application/vnd.ms-excel" || mimeType === "text/csv") {
-      const workbook = XLSX.read(buffer, { type: "buffer" });
+      const workbook = XLSX.read(buffer, { type: "buffer", sheetRows: 120 });
       const sheetSections = [];
       for (const sheetName of workbook.SheetNames.slice(0, 6)) {
         const sheet = workbook.Sheets[sheetName];
         if (!sheet) continue;
-        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+        if (!sheet["!ref"]) continue;
+        const range = XLSX.utils.decode_range(sheet["!ref"]);
+        range.e.c = Math.min(range.e.c, range.s.c + 19);
+        const rows = XLSX.utils.sheet_to_json(sheet, { range, header: 1, defval: "" });
         const md = buildMarkdownTable(rows);
         if (md) {
           sheetSections.push(`### \u0628\u0631\u06AF\u0647: ${sheetName}
@@ -144,6 +199,10 @@ ${md}`);
         }
       }
       const extractedText = sheetSections.join("\n\n").slice(0, 12e4);
+      if (!extractedText) {
+        res.status(422).json({ error: "\u0641\u0627\u06CC\u0644 \u062C\u062F\u0648\u0644 \u0642\u0627\u0628\u0644 \u062E\u0648\u0627\u0646\u062F\u0646 \u0646\u062F\u0627\u0631\u062F." });
+        return;
+      }
       res.json({
         name: rawName,
         kind: "spreadsheet",
@@ -223,6 +282,10 @@ app.post("/api/article/chat", async (req, res) => {
     res.status(400).json({ error: "\u067E\u06CC\u0627\u0645\u06CC \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0648\u062C\u0648\u062F \u0646\u062F\u0627\u0631\u062F." });
     return;
   }
+  if (!raw.every((msg) => msg && ["user", "assistant"].includes(msg.role) && typeof msg.content === "string" && (msg.attachments === void 0 || Array.isArray(msg.attachments) && msg.attachments.length <= 8 && msg.attachments.every((a) => a && typeof a.name === "string" && typeof a.mimeType === "string" && (a.data === void 0 || typeof a.data === "string") && (a.extractedText === void 0 || typeof a.extractedText === "string"))))) {
+    res.status(400).json({ error: "\u0633\u0627\u062E\u062A\u0627\u0631 \u067E\u06CC\u0627\u0645 \u06CC\u0627 \u067E\u06CC\u0648\u0633\u062A \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+    return;
+  }
   const last = raw[raw.length - 1];
   if (raw.some((m) => (m.attachments || []).some((a) => a.kind === "pdf"))) {
     res.status(415).json({ error: "PDF \u0631\u0627 \u0628\u0647 \u0645\u062A\u0646 \u062A\u0628\u062F\u06CC\u0644 \u0648 \u0627\u0631\u0633\u0627\u0644 \u06A9\u0646\u06CC\u062F." });
@@ -236,7 +299,7 @@ app.post("/api/article/chat", async (req, res) => {
     res.status(400).json({ error: "\u067E\u06CC\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631 \u062E\u0627\u0644\u06CC \u0627\u0633\u062A." });
     return;
   }
-  const selected = req.body?.autoModel === true ? selectModelForPrompt(String(last.content || ""), Array.isArray(last.attachments) ? last.attachments : []) : { modelId: String(req.body?.model || DEFAULT_MODEL_ID) };
+  const selected = req.body?.autoModel === true ? selectModelForPrompt(String(last.content || ""), raw.flatMap((m) => m.attachments ?? [])) : { modelId: String(req.body?.model || DEFAULT_MODEL_ID) };
   const model2 = selected.modelId;
   const limits = MODEL_LIMITS.get(model2);
   if (!limits) {
@@ -262,45 +325,44 @@ app.post("/api/article/chat", async (req, res) => {
     messages.push({ role: msg.role, content: content.every((c) => typeof c === "string") ? content.join("\n\n") : content.map((c) => typeof c === "string" ? { type: "text", text: c } : c) });
   }
   const shortAnswer = /(?:فقط (?:یک کلمه|یک جمله)|پاسخ کوتاه|مختصر|brief answer|one sentence)/i.test(String(last.content || ""));
-  const outputBudget = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
+  const desiredOutput = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
   const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const quota = dailyUsage.get(ip);
-  const quotaState = quota?.day === day ? quota : { day, tokens: 0, requests: 0 };
-  if (quotaState.requests >= 100 || quotaState.tokens + Math.ceil(inputChars / 3.2) + outputBudget > 6e4) {
-    res.status(429).json({ error: "\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0631\u0648\u0632\u0627\u0646\u0647 \u0633\u0631\u0648\u0631 \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A." });
+  const settings = req.body?.usageSettings;
+  const capped = (value, maximum) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.min(maximum, value) : maximum;
+  const tokenCap = capped(settings?.dailyTokenLimit, 6e4);
+  const requestCap = capped(settings?.dailyMessageLimit, 100);
+  const estimatedInput = Math.ceil(inputChars / 3.2);
+  if (estimatedInput > limits.inputLimit) {
+    res.status(413).json({ error: "\u0645\u062A\u0646 \u06AF\u0641\u062A\u06AF\u0648 \u0627\u0632 \u0633\u0642\u0641 \u0627\u06CC\u0646 \u0645\u062F\u0644 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A." });
     return;
   }
-  if (inputChars > limits.inputLimit * 3.2) {
-    res.status(413).json({ error: "\u0645\u062A\u0646 \u06AF\u0641\u062A\u06AF\u0648 \u0627\u0632 \u0633\u0642\u0641 \u0627\u06CC\u0646 \u0645\u062F\u0644 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A. \u06AF\u0641\u062A\u06AF\u0648 \u0631\u0627 \u06A9\u0648\u062A\u0627\u0647\u200C\u062A\u0631 \u06A9\u0646\u06CC\u062F." });
+  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap);
+  if (!reservation) {
+    res.status(429).json({ error: "\u0628\u0648\u062F\u062C\u0647 \u0631\u0648\u0632\u0627\u0646\u0647 \u0628\u0631\u0627\u06CC \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A." });
     return;
   }
+  const outputBudget = reservation.output;
   recent.push(now);
   requestTimes.set(ip, recent);
-  const reservedTokens = Math.ceil(inputChars / 3.2) + outputBudget;
-  quotaState.requests++;
-  quotaState.tokens += reservedTokens;
-  dailyUsage.set(ip, quotaState);
   const controller = new AbortController();
   res.on("close", () => controller.abort());
   let upstream;
   try {
     upstream = await fetch("https://api.gapgpt.ir/v1/chat/completions", {
       method: "POST",
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18e4)]),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: model2, messages, stream: true, stream_options: { include_usage: true }, max_tokens: outputBudget })
     });
   } catch (error) {
-    quotaState.requests--;
-    quotaState.tokens -= reservedTokens;
+    if (!controller.signal.aborted && !(error instanceof Error && error.name === "TimeoutError")) reservation.settle(0, false);
     res.status(502).json({ error: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 \u0645\u062F\u0644 \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F." });
     return;
   }
   if (!upstream.ok || !upstream.body) {
-    quotaState.requests--;
-    quotaState.tokens -= reservedTokens;
-    const body = await upstream.text().catch(() => "");
-    res.status(upstream.status === 429 ? 429 : 502).json({ error: `\u0633\u0631\u0648\u06CC\u0633 \u0645\u062F\u0644 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0631\u0627 \u0646\u067E\u0630\u06CC\u0631\u0641\u062A (${upstream.status}). ${body.slice(0, 250)}` });
+    reservation.settle(0, false);
+    await upstream.body?.cancel();
+    res.status(upstream.status === 429 ? 429 : 502).json({ error: `\u0633\u0631\u0648\u06CC\u0633 \u0645\u062F\u0644 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0631\u0627 \u0646\u067E\u0630\u06CC\u0631\u0641\u062A (${upstream.status}).` });
     return;
   }
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -312,6 +374,7 @@ app.post("/api/article/chat", async (req, res) => {
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "", output = "", usage = {};
+  let finished = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -323,22 +386,25 @@ app.post("/api/article/chat", async (req, res) => {
       for (const event of events) for (const line of event.split("\n")) {
         if (!line.startsWith("data:")) continue;
         const data = line.slice(5).trim();
-        if (data === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(data);
-          const delta = parsed.choices?.[0]?.delta?.content;
-          if (typeof delta === "string") {
-            output += delta;
-            send({ type: "delta", text: delta });
-          }
-          if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
-        } catch {
+        if (data === "[DONE]") {
+          finished = true;
+          continue;
         }
+        const parsed = JSON.parse(data);
+        if (parsed.error) throw Error();
+        if (parsed.choices?.[0]?.finish_reason) finished = true;
+        const delta = parsed.choices?.[0]?.delta?.content;
+        if (typeof delta === "string") {
+          output += delta;
+          send({ type: "delta", text: delta });
+        }
+        if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
       }
     }
+    if (!finished || !output.trim()) throw Error();
     const actualInput = usage.inputTokens ?? Math.ceil(inputChars / 3.2);
     const actualOutput = usage.outputTokens ?? approxTokens(output);
-    quotaState.tokens = Math.max(0, quotaState.tokens - reservedTokens + actualInput + actualOutput);
+    reservation.settle(actualInput + actualOutput);
     send({ type: "done", model: model2, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
   } catch {
     if (!controller.signal.aborted) send({ type: "error", error: "\u062C\u0631\u06CC\u0627\u0646 \u067E\u0627\u0633\u062E \u0645\u062F\u0644 \u0642\u0637\u0639 \u0634\u062F." });

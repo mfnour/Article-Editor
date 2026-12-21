@@ -1,3 +1,4 @@
+import { openQuotaLedger } from './backend/quota';
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -18,7 +19,11 @@ app.use(express.json({ limit: '25mb' }));
 
 const MODEL_LIMITS = new Map(AI_MODELS.map(m => [m.id, m] as const));
 const requestTimes = new Map<string, number[]>();
-const dailyUsage = new Map<string, { day: string; tokens: number; requests: number }>();
+const ledger = openQuotaLedger(process.env.QUOTA_DB_PATH || '.runtime/usage.sqlite');
+setInterval(() => {
+  const cutoff = Date.now() - 60000;
+  for (const [ip,times] of requestTimes) if (times.at(-1)! < cutoff) requestTimes.delete(ip);
+}, 60000).unref();
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const ALLOWED_DOC_MIMES = new Set(['application/pdf']);
 
@@ -86,6 +91,7 @@ app.post('/api/files/parse', async (req: Request, res: Response) => {
     ) {
       const result = await mammoth.extractRawText({ buffer });
       const text = result.value.trim().slice(0, 120000);
+      if (!text) { res.status(422).json({ error: 'فایل Word متن قابل خواندن ندارد.' }); return; }
       res.json({
         name: rawName,
         kind: 'document',
@@ -102,18 +108,22 @@ app.post('/api/files/parse', async (req: Request, res: Response) => {
       mimeType === 'application/vnd.ms-excel' ||
       mimeType === 'text/csv'
     ) {
-      const workbook = XLSX.read(buffer, { type: 'buffer' });
+      const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: 120 });
       const sheetSections: string[] = [];
       for (const sheetName of workbook.SheetNames.slice(0, 6)) {
         const sheet = workbook.Sheets[sheetName];
         if (!sheet) continue;
-        const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+        if (!sheet['!ref']) continue;
+        const range = XLSX.utils.decode_range(sheet['!ref']);
+        range.e.c = Math.min(range.e.c, range.s.c + 19);
+        const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, defval: '' });
         const md = buildMarkdownTable(rows);
         if (md) {
           sheetSections.push(`### برگه: ${sheetName}\n\n${md}`);
         }
       }
       const extractedText = sheetSections.join('\n\n').slice(0, 120000);
+      if (!extractedText) { res.status(422).json({ error: 'فایل جدول قابل خواندن ندارد.' }); return; }
       res.json({
         name: rawName,
         kind: 'spreadsheet',
@@ -212,6 +222,14 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
   if (recent.length >= 12) { res.status(429).json({ error: 'تعداد درخواست‌ها زیاد است. یک دقیقه دیگر تلاش کنید.' }); return; }
   const raw = Array.isArray(req.body?.messages) ? req.body.messages.slice(-12) : [];
   if (!raw.length) { res.status(400).json({ error: 'پیامی برای ارسال وجود ندارد.' }); return; }
+  if (!raw.every((msg: IncomingMessage) =>
+    msg && ['user','assistant'].includes(msg.role) && typeof msg.content === 'string' &&
+    (msg.attachments === undefined || (Array.isArray(msg.attachments) && msg.attachments.length <= 8 &&
+      msg.attachments.every(a => a && typeof a.name === 'string' && typeof a.mimeType === 'string' &&
+        (a.data === undefined || typeof a.data === 'string') &&
+        (a.extractedText === undefined || typeof a.extractedText === 'string')))))) {
+    res.status(400).json({ error: 'ساختار پیام یا پیوست معتبر نیست.' }); return;
+  }
   const last = raw[raw.length - 1];
   if (raw.some((m: IncomingMessage) => (m.attachments || []).some(a => a.kind === 'pdf'))) { res.status(415).json({ error: 'PDF را به متن تبدیل و ارسال کنید.' }); return; }
   if (raw.some((m: IncomingMessage) => (m.attachments || []).some(a =>
@@ -223,7 +241,7 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'پیام کاربر خالی است.' }); return;
   }
   const selected = req.body?.autoModel === true
-    ? selectModelForPrompt(String(last.content || ''), Array.isArray(last.attachments) ? last.attachments : [])
+    ? selectModelForPrompt(String(last.content || ''), raw.flatMap((m: IncomingMessage) => m.attachments ?? []))
     : { modelId: String(req.body?.model || DEFAULT_MODEL_ID) };
   const model = selected.modelId;
   const limits = MODEL_LIMITS.get(model);
@@ -245,32 +263,36 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
     messages.push({ role: msg.role, content: content.every(c => typeof c === 'string') ? content.join('\n\n') : content.map(c => typeof c === 'string' ? { type: 'text', text: c } : c) });
   }
   const shortAnswer = /(?:فقط (?:یک کلمه|یک جمله)|پاسخ کوتاه|مختصر|brief answer|one sentence)/i.test(String(last.content || ''));
-  const outputBudget = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
+  const desiredOutput = shortAnswer ? Math.min(limits.outputLimit, 600) : limits.outputLimit;
   const day = new Date().toISOString().slice(0, 10);
-  const quota = dailyUsage.get(ip);
-  const quotaState = quota?.day === day ? quota : { day, tokens: 0, requests: 0 };
-  if (quotaState.requests >= 100 || quotaState.tokens + Math.ceil(inputChars / 3.2) + outputBudget > 60000) { res.status(429).json({ error: 'سقف مصرف روزانه سرور تکمیل شده است.' }); return; }
-  if (inputChars > limits.inputLimit * 3.2) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است. گفتگو را کوتاه‌تر کنید.' }); return; }
+  const settings = req.body?.usageSettings;
+  const capped = (value: unknown, maximum: number) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(maximum, value) : maximum;
+  const tokenCap = capped(settings?.dailyTokenLimit, 60000);
+  const requestCap = capped(settings?.dailyMessageLimit, 100);
+  const estimatedInput = Math.ceil(inputChars / 3.2);
+  if (estimatedInput > limits.inputLimit) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است.' }); return; }
+  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap);
+  if (!reservation) { res.status(429).json({ error: 'بودجه روزانه برای این درخواست کافی نیست.' }); return; }
+  const outputBudget = reservation.output;
   recent.push(now); requestTimes.set(ip, recent);
-  const reservedTokens = Math.ceil(inputChars / 3.2) + outputBudget;
-  quotaState.requests++; quotaState.tokens += reservedTokens; dailyUsage.set(ip, quotaState);
   const controller = new AbortController();
   res.on('close', () => controller.abort());
   let upstream: globalThis.Response;
   try {
     upstream = await fetch('https://api.gapgpt.ir/v1/chat/completions', {
-      method: 'POST', signal: controller.signal,
+      method: 'POST', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true }, max_tokens: outputBudget }),
     });
   } catch (error) {
-    quotaState.requests--; quotaState.tokens -= reservedTokens;
+    if (!controller.signal.aborted && !(error instanceof Error && error.name === 'TimeoutError')) reservation.settle(0, false);
     res.status(502).json({ error: 'ارتباط با سرویس مدل برقرار نشد.' }); return;
   }
   if (!upstream.ok || !upstream.body) {
-    quotaState.requests--; quotaState.tokens -= reservedTokens;
-    const body = await upstream.text().catch(() => '');
-    res.status(upstream.status === 429 ? 429 : 502).json({ error: `سرویس مدل درخواست را نپذیرفت (${upstream.status}). ${body.slice(0, 250)}` }); return;
+    reservation.settle(0, false);
+    await upstream.body?.cancel();
+    res.status(upstream.status === 429 ? 429 : 502).json({ error: `سرویس مدل درخواست را نپذیرفت (${upstream.status}).` }); return;
   }
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -279,6 +301,7 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '', output = '', usage: { inputTokens?: number; outputTokens?: number } = {};
+  let finished = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -288,18 +311,20 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
       const events = buffer.split('\n\n'); buffer = events.pop() || '';
       for (const event of events) for (const line of event.split('\n')) {
         if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim(); if (data === '[DONE]') continue;
-        try {
+        const data = line.slice(5).trim(); if (data === '[DONE]') { finished = true; continue; }
           const parsed = JSON.parse(data);
+          if (parsed.error) throw Error();
+          if (parsed.choices?.[0]?.finish_reason) finished = true;
           const delta = parsed.choices?.[0]?.delta?.content;
           if (typeof delta === 'string') { output += delta; send({ type: 'delta', text: delta }); }
           if (parsed.usage) usage = { inputTokens: parsed.usage.prompt_tokens, outputTokens: parsed.usage.completion_tokens };
-        } catch { /* malformed upstream event */ }
+
       }
     }
+    if (!finished || !output.trim()) throw Error();
     const actualInput = usage.inputTokens ?? Math.ceil(inputChars / 3.2);
     const actualOutput = usage.outputTokens ?? approxTokens(output);
-    quotaState.tokens = Math.max(0, quotaState.tokens - reservedTokens + actualInput + actualOutput);
+    reservation.settle(actualInput + actualOutput);
     send({ type: 'done', model, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
   } catch { if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
   finally { res.end(); reader.releaseLock(); }

@@ -1,5 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { loadAppState } from './utils/storage';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+const root = createRoot(document.getElementById('root')!);
+void loadAppState().then(state => root.render(<App initialState={state} />));

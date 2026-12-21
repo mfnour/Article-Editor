@@ -25,7 +25,7 @@ import {
   estimateTokens,
 } from './utils/articleLogic';
 import { selectModelForPrompt } from './utils/modelRouter';
-import { loadAppState, saveAppState } from './utils/storage';
+import { saveAppState } from './utils/storage';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
@@ -36,8 +36,8 @@ import { UsageView } from './components/UsageView';
 import { AnalysisToolsView } from './components/AnalysisToolsView';
 import { BrandAvatar } from './components/BrandAvatar';
 
-export default function App() {
-  const [state, setState] = useState<StoredAppState>(() => loadAppState());
+export default function App({ initialState }: { initialState: StoredAppState }) {
+  const [state, setState] = useState(initialState);
   const [view, setView] = useState<AppView>('chat');
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
   const [sidebarCollapsedDesktop, setSidebarCollapsedDesktop] = useState(false);
@@ -61,11 +61,8 @@ export default function App() {
     autoModel: true,
   });
 
-  const [artifact, setArtifact] = useState<{
-    open: boolean;
-    title: string;
-    content: string;
-  }>({ open: false, title: '', content: '' });
+  const [draftMessageId, setDraftMessageId] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   const [printPayload, setPrintPayload] = useState<{
     title: string;
@@ -83,13 +80,27 @@ export default function App() {
 
   // Persist app state cleanly
   useEffect(() => {
-    saveAppState(state);
-  }, [state]);
+    const flush = async () => setSaveFailed(!await saveAppState(state));
+    const timer = isStreaming ? setTimeout(flush, 250) : undefined;
+    if (!isStreaming) void flush();
+    window.addEventListener('pagehide', flush);
+    return () => { clearTimeout(timer); window.removeEventListener('pagehide', flush); };
+  }, [state, isStreaming]);
 
   const activeChat = useMemo(
     () => state.chats.find((c) => c.id === state.activeChatId) || null,
     [state.chats, state.activeChatId],
   );
+
+  const draftMessage = activeChat?.messages.find(m => m.id === draftMessageId);
+  const draft = draftMessage?.draft ?? { title: activeChat?.title ?? '', content: draftMessage?.content ?? '' };
+  function editDraft(patch: Partial<typeof draft>) {
+    setState(prev => ({ ...prev, chats: prev.chats.map(chat => chat.id !== activeChat?.id ? chat : {
+      ...chat, messages: chat.messages.map(m => m.id !== draftMessageId ? m : {
+        ...m, draft: { ...(m.draft ?? { title: chat.title, content: m.content }), ...patch }
+      })
+    }) }));
+  }
 
   const currentJournalId = activeChat ? activeChat.journalId : draftConfig.journalId;
   const currentArticleTypeId = activeChat
@@ -109,7 +120,7 @@ export default function App() {
       levelId: lib?.defaultLevelId || prev.levelId,
     }));
     setState((prev) => ({ ...prev, activeChatId: null }));
-    setArtifact({ open: false, title: '', content: '' });
+    setDraftMessageId(null);
     setView('chat');
   };
 
@@ -181,6 +192,7 @@ export default function App() {
       systemInstruction + historyMessages.map((m) => m.content).join('\n'),
     );
     let outputTokens = 0;
+    let completed = false;
     let actualModelId = modelCfg.id;
 
     try {
@@ -192,7 +204,8 @@ export default function App() {
           model: modelCfg.apiModel,
           autoModel: targetChat.autoModel,
           systemInstruction,
-          messages: historyMessages.slice(-12).map((m, index, recent) => ({
+          usageSettings: state.usageSettings,
+          messages: historyMessages.filter(m => !m.error && (m.content || m.attachments?.length)).slice(-12).map((m, index, recent) => ({
             role: m.role,
             content: m.content,
             attachments: index >= recent.length - 3 ? m.attachments?.map((a) => ({
@@ -257,6 +270,7 @@ export default function App() {
               ),
             }));
           } else if (evt.type === 'done' && evt.usage) {
+            completed = true;
             actualModelId = evt.model || actualModelId;
             inputTokens = evt.usage.inputTokens || inputTokens;
             outputTokens = evt.usage.outputTokens || estimateTokens(accumulated);
@@ -266,6 +280,7 @@ export default function App() {
         }
       }
 
+      if (!completed) throw Error('پاسخ مدل پیش از تکمیل قطع شد.');
       if (!outputTokens && accumulated) {
         outputTokens = estimateTokens(accumulated);
       }
@@ -286,10 +301,7 @@ export default function App() {
         chats: prev.chats.map(c => c.id === targetChat.id ? { ...c, modelId: actualModelId, messages: c.messages.map(m => m.id === assistantMsgId ? { ...m, modelId: actualModelId } : m) } : c),
       }));
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        return;
-      }
-      const message = err instanceof Error ? err.message : 'خطا در دریافت پاسخ.';
+      const message = controller.signal.aborted ? 'دریافت پاسخ متوقف شد.' : err instanceof Error ? err.message : 'خطا در دریافت پاسخ.';
       setState((prev) => ({
         ...prev,
         chats: prev.chats.map((c) =>
@@ -298,7 +310,7 @@ export default function App() {
                 ...c,
                 messages: c.messages.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, content: message, error: true }
+                    ? { ...m, content: [accumulated, message].filter(Boolean).join('\n\n'), error: true }
                     : m,
                 ),
               }
@@ -451,6 +463,7 @@ export default function App() {
   const handleDeleteCategory = (libraryId: string, categoryId: string) => {
     setState((prev) => ({
       ...prev,
+      chats: prev.chats.map(c => c.libraryId === libraryId && c.categoryId === categoryId ? { ...c, categoryId: undefined } : c),
       libraries: prev.libraries.map((lib) =>
         lib.id === libraryId
           ? {
@@ -464,6 +477,7 @@ export default function App() {
 
   return (
     <>
+      {saveFailed && <div role="alert">ذخیره در مرورگر ناموفق بود. پیش از بستن صفحه از مقاله خروجی بگیرید.</div>}
       {/* Main interactive app (hidden while printing PDF) */}
       <div className="no-print flex h-screen w-full overflow-hidden bg-[#FAF9FD] text-[#171522] dark:bg-[#111018] dark:text-[#F1EFF8]">
         {/* Right RTL Sidebar */}
@@ -475,7 +489,7 @@ export default function App() {
             view={view}
             onSelectView={(v) => {
               setView(v);
-              if (v !== 'chat') setArtifact((a) => ({ ...a, open: false }));
+              if (v !== 'chat') setDraftMessageId(null);
             }}
             chats={state.chats}
             activeChatId={state.activeChatId}
@@ -484,8 +498,9 @@ export default function App() {
             onSelectLibraryFilter={setActiveLibraryFilter}
             onNewChat={handleNewChat}
             onSelectChat={(id) => {
+              setView('chat');
               setState((prev) => ({ ...prev, activeChatId: id }));
-              setArtifact((a) => ({ ...a, open: false }));
+              setDraftMessageId(null);
             }}
             onRenameChat={(id, newTitle) =>
               setState((prev) => ({
@@ -528,7 +543,7 @@ export default function App() {
             activeLibraryFilter={activeLibraryFilter}
             onSelectLibraryFilter={setActiveLibraryFilter}
             onNewChat={handleNewChat}
-            onSelectChat={(id) => setState((prev) => ({ ...prev, activeChatId: id }))}
+            onSelectChat={(id) => { setView('chat'); setDraftMessageId(null); setState(prev => ({ ...prev, activeChatId: id })); }}
             onRenameChat={(id, newTitle) =>
               setState((prev) => ({
                 ...prev,
@@ -628,9 +643,7 @@ export default function App() {
                   onSendMessage={handleSendMessage}
                   onStopStreaming={() => abortRef.current?.abort()}
                   onRegenerateLast={handleRegenerateLast}
-                  onOpenArtifact={(title, content) =>
-                    setArtifact({ open: true, title, content })
-                  }
+                  onOpenArtifact={setDraftMessageId}
                   onPrintPdf={handlePrintPdf}
                   onNavigateView={(target) => setView(target)}
                 />
@@ -737,11 +750,11 @@ export default function App() {
                   activeJournal={activeJournal}
                   journals={state.journals}
                   onPullFromActiveDraft={() => {
-                    if (artifact.content.trim()) return artifact.content;
+                    if (draft.content.trim()) return draft.content;
                     const lastAssistant = [...(activeChat?.messages || [])]
                       .reverse()
                       .find((m) => m.role === 'assistant' && !m.error);
-                    return lastAssistant?.content || '';
+                    return lastAssistant?.draft?.content ?? lastAssistant?.content ?? '';
                   }}
                 />
               )}
@@ -760,12 +773,12 @@ export default function App() {
 
             {view === 'chat' && (
               <ArtifactDrawer
-                open={artifact.open}
-                title={artifact.title}
-                content={artifact.content}
-                onChangeTitle={(title) => setArtifact((a) => ({ ...a, title }))}
-                onChangeContent={(content) => setArtifact((a) => ({ ...a, content }))}
-                onClose={() => setArtifact((a) => ({ ...a, open: false }))}
+                open={!!draftMessage}
+                title={draft.title}
+                content={draft.content}
+                onChangeTitle={(title) => editDraft({ title })}
+                onChangeContent={(content) => editDraft({ content })}
+                onClose={() => setDraftMessageId(null)}
                 onPrintPdf={handlePrintPdf}
                 journal={activeJournal}
                 journals={state.journals}

@@ -14,7 +14,7 @@ function entryIssues(raw: string, style: CitationStyle): Issue[] {
   const body = asciiDigits(raw).replace(numbered, '').trim();
   if (body.length < 20) issues.push({severity:'error',message:'مدخل منبع بسیار کوتاه است.',hint:'نویسنده، عنوان و اطلاعات انتشار را وارد کنید.'});
   if (!year.test(body)) issues.push({severity:'warning',message:'سال انتشار شناسایی نشد.'});
-  if (style === 'apa' && !/\((?:19|20)\d{2}[a-z]?\)/i.test(body)) issues.push({severity:'warning',message:'سال در پرانتز APA شناسایی نشد.'});
+  if (style === 'apa' && !/\((?:13|14|19|20)\d{2}[a-z]?\)/i.test(body)) issues.push({severity:'warning',message:'سال در پرانتز APA شناسایی نشد.'});
   if ((style === 'ieee' || style === 'vancouver') && !numbered.test(asciiDigits(raw))) issues.push({severity:'error',message:'شمارهٔ منبع درج نشده است.',hint:'ردیف را با [1] یا 1. آغاز کنید.'});
   if ((style === 'harvard' || style === 'chicago') && !/^[^.,]{2,}[,.]/.test(body)) issues.push({severity:'warning',message:'نام نویسنده در ابتدای منبع مشخص نیست.'});
   const foundDoi = doi.exec(body)?.[1];
@@ -25,7 +25,7 @@ function entryIssues(raw: string, style: CitationStyle): Issue[] {
 
 export function evaluateCitations(text: string, style: CitationStyle, options: {requireSectionHeading?: boolean} = {}) {
   const heading = referenceHeading.exec(text);
-  const section = heading ? text.slice(heading.index + heading[0].length) : text;
+  const section = heading ? text.slice(heading.index + heading[0].length) : options.requireSectionHeading ? '' : text;
   const lines = section.split(/\r?\n/).map(s => s.trim()).filter(s => !/^#{1,6}\s/.test(s));
   const rawEntries: string[] = [];
   for (const line of lines) {
@@ -48,7 +48,17 @@ export function evaluateCitations(text: string, style: CitationStyle, options: {
   }
   const body = heading ? text.slice(0,heading.index) : '';
   const cited = new Set<number>();
-  if (body && (style === 'ieee' || style === 'vancouver')) for (const match of asciiDigits(body).matchAll(/\[(\d+)(?:\s*[-,،]\s*\d+)*\]/g)) cited.add(Number(match[1]));
+  if (style === 'ieee' || style === 'vancouver') {
+    for (const match of asciiDigits(body).matchAll(/\[([\d ,،–-]+)\]/g)) {
+      for (const part of match[1].split(/[,،]/)) {
+        const range = /^\s*(\d{1,5})(?:\s*[-–]\s*(\d{1,5}))?\s*$/.exec(part);
+        if (!range) continue;
+        const start = Number(range[1]), end = Number(range[2] ?? start);
+        if (end < start || end - start > 1000) continue;
+        for (let n = start; n <= end; n++) cited.add(n);
+      }
+    }
+  }
   const listed = new Set(entries.map((e,i)=> Number(numbered.exec(asciiDigits(e.raw))?.[1] || numbered.exec(asciiDigits(e.raw))?.[2]) || i+1));
   const missingReferences = [...cited].filter(n=>!listed.has(n)).map(String);
   const uncitedReferences = cited.size ? [...listed].filter(n=>!cited.has(n)) : [];

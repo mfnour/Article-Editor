@@ -29,7 +29,7 @@ import {
   autoFixPersianOrthography,
   evaluateSubmissionChecklist,
 } from '../utils/articleAnalyzers';
-import type { CitationStyle } from '../utils/citationValidator';
+import { importBibliography, type CitationStyle } from '../utils/citationValidator';
 import { CitationEvaluatorPanel } from './CitationEvaluatorPanel';
 
 export type AnalysisToolId =
@@ -134,7 +134,12 @@ export function AnalysisToolsView({
     const file = files?.[0];
     if (!file) return;
     const content = await file.text();
-    setText(content);
+    try {
+      const ext = file.name.toLowerCase().match(/\.[^.]+$/)?.[0] ?? '';
+      setText(importBibliography(content, ext, detectCitationStyle(targetJournal?.citationStyle)));
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'خواندن منابع ناموفق بود.');
+    }
     if (fileRef.current) fileRef.current.value = '';
   };
 
