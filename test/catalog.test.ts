@@ -25,3 +25,14 @@ test('existing matching profiles and personal records survive migration', () => 
  assert.equal(migrated.journals[0].wordLimit,1234);
  assert.equal(migrated.journals[0].id,'personal');
 });
+
+test('skills migrate independently without restoring previously removed catalog entries', () => {
+ const state={...empty(),catalogVersion:1};
+ const migrated=restoreCatalog(state);
+ assert.equal(migrated.journals.length,0);
+ assert.equal(migrated.skills.length,9);
+ assert.ok(migrated.skills.every(s=>!s.enabled && s.content.trim() && s.filename.endsWith('.md')));
+ assert.ok(validWorkspace(migrated));
+ migrated.skills=[];
+ assert.equal(restoreCatalog(migrated).skills.length,0);
+});

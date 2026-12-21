@@ -1,8 +1,6 @@
+import { DEFAULT_SKILLS } from '../data/skills';
 import { useRef, useState } from 'react';
 import {
-  Check,
-  Code2,
-  Copy,
   Download,
   FileCode2,
   Plus,
@@ -30,7 +28,9 @@ export function SkillsView({
   const [newName, setNewName] = useState('');
   const [newFilename, setNewFilename] = useState('');
   const [newSummary, setNewSummary] = useState('');
-  const [copiedApi, setCopiedApi] = useState(false);
+  const [newContent, setNewContent] = useState('');
+  const [newEnabled, setNewEnabled] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const selected = skills.find((s) => s.id === selectedId) || skills[0] || null;
@@ -49,27 +49,28 @@ export function SkillsView({
 
   const handleUploadMd = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    setUploadError('');
+    const errors: string[] = [];
     for (const file of Array.from(files)) {
-      const text = await file.text();
-      const baseName = file.name.replace(/\.(md|markdown|txt)$/i, '');
-      const item: SkillFile = {
-        id: createId('skill'),
-        name: baseName,
-        filename: sanitizeFilename(file.name, 'skill.md'),
-        summary: 'بارگذاری‌شده از فایل محلی',
-        content: text,
-        enabled: true,
-        updatedAt: new Date().toISOString(),
-      };
-      onSaveSkill(item);
-      setSelectedId(item.id);
+      try {
+        if (!/\.(md|markdown|txt)$/i.test(file.name)) throw Error('فرمت مجاز: md، markdown یا txt');
+        if (file.size > 200 * 1024) throw Error('سقف هر فایل ۲۰۰ کیلوبایت است.');
+        const text = await file.text();
+        if (!text.trim()) throw Error('فایل خالی است.');
+        const baseName = file.name.replace(/\.(md|markdown|txt)$/i, '');
+        const item: SkillFile = {id:createId('skill'),name:baseName,
+          filename:`${sanitizeFilename(baseName) || 'skill'}.md`,summary:'بارگذاری‌شده از فایل محلی',
+          content:text,enabled:false,updatedAt:new Date().toISOString()};
+        onSaveSkill(item); setSelectedId(item.id);
+      } catch (error) { errors.push(`${file.name}: ${error instanceof Error ? error.message : 'خواندن فایل ناموفق بود.'}`); }
     }
+    setUploadError(errors.join(' — '));
     if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || !newContent.trim()) return;
     const fname = newFilename.trim()
       ? sanitizeFilename(newFilename.trim(), 'custom-skill.md')
       : `${sanitizeFilename(newName.trim(), 'skill')}.md`;
@@ -78,8 +79,8 @@ export function SkillsView({
       name: newName.trim(),
       filename: fname.endsWith('.md') ? fname : `${fname}.md`,
       summary: newSummary.trim(),
-      content: '',
-      enabled: true,
+      content: newContent.trim(),
+      enabled: newEnabled,
       updatedAt: new Date().toISOString(),
     };
     onSaveSkill(item);
@@ -87,24 +88,9 @@ export function SkillsView({
     setNewName('');
     setNewFilename('');
     setNewSummary('');
+    setNewContent('');
+    setNewEnabled(false);
     setShowNew(false);
-  };
-
-  const apiEndpointSnippet = `POST /api/article/chat
-Content-Type: application/json
-
-{
-  "autoModel": true,
-  "systemInstruction": "<combined active .md skills content>",
-  "messages": [
-    { "role": "user", "content": "Rewrite draft to match target journal template." }
-  ]
-}`;
-
-  const handleCopySnippet = async () => {
-    await navigator.clipboard.writeText(apiEndpointSnippet);
-    setCopiedApi(true);
-    setTimeout(() => setCopiedApi(false), 1600);
   };
 
   return (
@@ -147,17 +133,27 @@ Content-Type: application/json
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#6D28D9] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#5B21B6] dark:bg-[#7C3AED]"
           >
             <Plus className="h-4 w-4" />
-            <span>مهارت جدید</span>
+            <span>افزودن مهارت</span>
           </button>
         </div>
       </div>
 
+      <p className="mb-4 text-sm leading-7 text-[#736B88] dark:text-[#B9B2CE]">مهارت، دستورالعملی برای نحوه پاسخ مدل انتخاب‌شده است. فقط مهارت‌های روشن همراه پیام بعدی ارسال می‌شوند و ممکن است مصرف توکن را افزایش دهند. مهارت‌های آماده و فایل‌های واردشده ابتدا خاموش‌اند؛ روی نام هر مهارت بزنید تا متن آن را ببینید و ویرایش کنید. فعال: {skills.filter(s => s.enabled).length} از {skills.length}</p>
+      {uploadError && <p role="alert" className="mb-4 text-rose-600">{uploadError}</p>}
       {showNew && (
         <form
           onSubmit={handleCreate}
           className="mb-6 grid grid-cols-1 gap-3 rounded-2xl border border-[#E4DFEF] bg-white p-5 sm:grid-cols-3 dark:border-[#2C273F] dark:bg-[#181524]"
         >
+          <p className="sm:col-span-3 text-sm">۱. نام را بنویسید یا از یک الگو شروع کنید. ۲. دستور دقیق را وارد کنید. ۳. ذخیره کنید و در صورت نیاز روشن کنید.</p>
+          <label className="sm:col-span-3">شروع از الگو
+            <select defaultValue="" onChange={e => {const template=DEFAULT_SKILLS.find(s=>s.id===e.target.value); if(template){setNewName(template.name);setNewFilename(template.filename);setNewSummary(template.summary);setNewContent(template.content);}}} className="mx-2 rounded-lg border bg-transparent p-2">
+              <option value="">مهارت اختصاصی</option>
+              {DEFAULT_SKILLS.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
           <input
+            aria-label="نام مهارت"
             required
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -165,6 +161,7 @@ Content-Type: application/json
             className="rounded-lg border border-[#DBD5E9] bg-transparent px-3 py-2 text-[13px] focus:border-[#7C3AED] focus:outline-none dark:border-[#322C47]"
           />
           <input
+            aria-label="نام فایل اختیاری"
             value={newFilename}
             onChange={(e) => setNewFilename(e.target.value)}
             placeholder="نام فایل (.md)"
@@ -172,11 +169,16 @@ Content-Type: application/json
             className="rounded-lg border border-[#DBD5E9] bg-transparent px-3 py-2 text-left font-mono text-[12.5px] focus:border-[#7C3AED] focus:outline-none dark:border-[#322C47]"
           />
           <input
+            aria-label="خلاصه کاربرد مهارت"
             value={newSummary}
             onChange={(e) => setNewSummary(e.target.value)}
             placeholder="خلاصه کاربرد"
             className="rounded-lg border border-[#DBD5E9] bg-transparent px-3 py-2 text-[13px] focus:border-[#7C3AED] focus:outline-none dark:border-[#322C47]"
           />
+          <label className="sm:col-span-3 text-sm">متن دستورالعمل (الزامی)
+            <textarea required value={newContent} onChange={e=>setNewContent(e.target.value)} rows={7} placeholder="مثال: متن را با حفظ اعداد و منابع ویرایش کن؛ ابهام‌ها را جدا گزارش کن." className="mt-2 w-full rounded-lg border bg-transparent p-3 leading-7" />
+          </label>
+          <label className="sm:col-span-3 text-sm"><input type="checkbox" checked={newEnabled} onChange={e=>setNewEnabled(e.target.checked)} /> پس از ذخیره روشن باشد</label>
           <div className="sm:col-span-3 flex justify-end gap-2">
             <button
               type="button"
@@ -189,7 +191,7 @@ Content-Type: application/json
               type="submit"
               className="rounded-lg bg-[#6D28D9] px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-[#5B21B6]"
             >
-              ایجاد فایل مهارت
+              ذخیره مهارت
             </button>
           </div>
         </form>
@@ -250,6 +252,7 @@ Content-Type: application/json
                     />
                   </button>
                 </div>
+                <p className="mt-2 text-xs">{skill.enabled ? 'روشن · در پیام بعدی اعمال می‌شود' : 'خاموش · به مدل ارسال نمی‌شود'}</p>
                 {skill.summary && (
                   <p className="mt-2 text-[12px] text-[#665F7B] dark:text-[#A39CB7]">
                     {skill.summary}
@@ -311,33 +314,7 @@ Content-Type: application/json
             </div>
           )}
 
-          {/* Clean Agent API integration spec (no API key fields!) */}
-          <div className="rounded-2xl border border-[#E5E0F0] bg-white p-4 dark:border-[#2C273F] dark:bg-[#181524]">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#1A1626] dark:text-[#F4F2FA]">
-                <Code2 className="h-4 w-4 text-[#6D28D9] dark:text-[#C4B5FD]" />
-                <span>اتصال ایجنت به مهارت‌های فعال</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleCopySnippet}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#DDD7EB] px-2.5 py-1 text-[11.5px] text-[#554E6A] hover:border-[#C4B5FD] dark:border-[#322C47] dark:text-[#CFC9E2]"
-              >
-                {copiedApi ? (
-                  <Check className="h-3 w-3 text-emerald-600" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                <span>کپی</span>
-              </button>
-            </div>
-            <pre
-              dir="ltr"
-              className="overflow-x-auto rounded-xl bg-[#161421] p-3.5 text-left font-mono text-[12px] leading-6 text-[#EDE9FE]"
-            >
-              {apiEndpointSnippet}
-            </pre>
-          </div>
+          <p className="rounded-xl border p-4 text-sm leading-7">تغییر متن مهارت به‌صورت خودکار ذخیره می‌شود. برای نتیجه منسجم، مهارت‌های مرتبط با کار فعلی را روشن کنید. مهارت‌ها نام مدل یا توان آن را تغییر نمی‌دهند؛ انتخاب مدل از تنظیمات چت انجام می‌شود.</p>
         </div>
       </div>
     </div>

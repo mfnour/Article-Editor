@@ -1,3 +1,4 @@
+import { DEFAULT_SKILLS } from './skills';
 import type { StoredAppState, JournalProfile } from '../types';
 
 // Editable planning templates, not verified or current publisher instructions.
@@ -58,12 +59,18 @@ export const DEFAULT_CATALOG = {journals,formats,levels,articleTypes,libraries};
 
 /** Apply once per workspace; preserve edits, chats and deliberate later deletions. */
 export function restoreCatalog(state: StoredAppState): StoredAppState {
-  if ((state.catalogVersion ?? 0) >= 1) return state;
+  const current = state.catalogVersion ?? 0;
+  if (current >= 2) return state;
+  if (current >= 1) return {...state,catalogVersion:2,skills:mergeSkills(state.skills)};
   const next = {...state,catalogVersion:1};
   for (const key of ['journals','formats','levels','articleTypes','libraries'] as const) {
     const existing = state[key] ?? [];
     const additions = DEFAULT_CATALOG[key].filter(item => !existing.some(saved => saved.id === item.id || saved.name.trim().toLocaleLowerCase() === item.name.trim().toLocaleLowerCase()));
     (next as any)[key] = [...existing,...structuredClone(additions)];
   }
-  return next;
+  return {...next,catalogVersion:2,skills:mergeSkills(state.skills)};
+}
+
+function mergeSkills(existing: StoredAppState['skills']) {
+  return [...existing,...structuredClone(DEFAULT_SKILLS.filter(item => !existing.some(saved => saved.id === item.id || saved.name === item.name)))];
 }
