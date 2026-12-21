@@ -1,3 +1,69 @@
+// backend/auth.ts
+import { readFileSync } from "node:fs";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+var sessions = /* @__PURE__ */ new Map();
+var attempts = /* @__PURE__ */ new Map();
+var userFile = "users";
+var cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").map((part) => part.trim().split("=")));
+function currentUser(req) {
+  const token = cookies(req).article_session;
+  const session = token && sessions.get(token);
+  if (!session) return null;
+  if (session.expires < Date.now()) {
+    sessions.delete(token);
+    return null;
+  }
+  return session.username;
+}
+function requireUser(req, res, next) {
+  if (!currentUser(req)) {
+    res.status(401).json({ error: "\u0628\u0631\u0627\u06CC \u0627\u062F\u0627\u0645\u0647 \u0648\u0627\u0631\u062F \u062D\u0633\u0627\u0628 \u0634\u0648\u06CC\u062F." });
+    return;
+  }
+  next();
+}
+function login(req, res) {
+  const username = String(req.body?.username || "").trim();
+  const password = String(req.body?.password || "");
+  const key = req.ip || "unknown";
+  const attempt = attempts.get(key) || { count: 0, until: 0 };
+  if (attempt.until > Date.now()) {
+    res.status(429).json({ error: "\u0686\u0646\u062F \u062F\u0642\u06CC\u0642\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F." });
+    return;
+  }
+  let valid = false;
+  try {
+    const users = JSON.parse(readFileSync(userFile, "utf8"));
+    const user = users.find((item) => item.username === username);
+    if (user && password.length <= 1024) {
+      const actual = scryptSync(password, Buffer.from(user.salt, "hex"), 64);
+      const expected = Buffer.from(user.hash, "hex");
+      valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+    }
+  } catch {
+  }
+  if (!valid) {
+    attempt.count++;
+    if (attempt.count >= 5) {
+      attempt.count = 0;
+      attempt.until = Date.now() + 5 * 6e4;
+    }
+    attempts.set(key, attempt);
+    res.status(401).json({ error: "\u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u06CC\u0627 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062F\u0631\u0633\u062A \u0646\u06CC\u0633\u062A." });
+    return;
+  }
+  attempts.delete(key);
+  const token = randomBytes(32).toString("hex");
+  sessions.set(token, { username, expires: Date.now() + 8 * 60 * 6e4 });
+  res.setHeader("Set-Cookie", `article_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${req.secure || req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
+  res.json({ username });
+}
+function logout(req, res) {
+  sessions.delete(cookies(req).article_session);
+  res.setHeader("Set-Cookie", "article_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+  res.json({ ok: true });
+}
+
 // backend/quota.ts
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
@@ -50,7 +116,6 @@ import dotenv from "dotenv";
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { timingSafeEqual } from "node:crypto";
 import mammoth from "mammoth";
 import * as XLSX from "xlsx";
 
@@ -120,17 +185,7 @@ var app = express();
 var PORT = Number(process.env.PORT || 3e3);
 var isProd = process.env.NODE_ENV === "production";
 app.disable("x-powered-by");
-var accessPassword = process.env.APP_ACCESS_PASSWORD;
 app.use((req, res, next) => {
-  if (accessPassword) {
-    const expected = Buffer.from("Basic " + Buffer.from("article:" + accessPassword).toString("base64"));
-    const supplied = Buffer.from(req.headers.authorization || "");
-    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
-      res.setHeader("WWW-Authenticate", 'Basic realm="Chat Article"');
-      res.status(401).send("Authentication required");
-      return;
-    }
-  }
   if (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site") {
     res.status(403).json({ error: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u0632 \u0633\u0627\u06CC\u062A \u062F\u06CC\u06AF\u0631 \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A." });
     return;
@@ -139,6 +194,17 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "25mb" }));
+app.post("/api/auth/login", login);
+app.post("/api/auth/logout", logout);
+app.get("/api/auth/me", (req, res) => {
+  const username = currentUser(req);
+  if (!username) {
+    res.status(401).json({ error: "\u0648\u0627\u0631\u062F \u0646\u0634\u062F\u0647\u200C\u0627\u06CC\u062F." });
+    return;
+  }
+  res.json({ username });
+});
+app.use("/api", requireUser);
 var MODEL_LIMITS = new Map(AI_MODELS.map((m) => [m.id, m]));
 var requestTimes = /* @__PURE__ */ new Map();
 var ledger = openQuotaLedger(process.env.QUOTA_DB_PATH || ".runtime/usage.sqlite");

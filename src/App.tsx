@@ -36,7 +36,7 @@ import { UsageView } from './components/UsageView';
 import { AnalysisToolsView } from './components/AnalysisToolsView';
 import { BrandAvatar } from './components/BrandAvatar';
 
-export default function App({ initialState }: { initialState: StoredAppState }) {
+export default function App({ initialState, username, onLogout }: { initialState: StoredAppState; username: string; onLogout: () => void }) {
   const [state, setState] = useState(initialState);
   const [view, setView] = useState<AppView>('chat');
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
@@ -80,7 +80,7 @@ export default function App({ initialState }: { initialState: StoredAppState }) 
 
   // Persist app state cleanly
   useEffect(() => {
-    const flush = async () => setSaveFailed(!await saveAppState(state));
+    const flush = async () => setSaveFailed(!await saveAppState(state, username));
     const timer = isStreaming ? setTimeout(flush, 250) : undefined;
     if (!isStreaming) void flush();
     window.addEventListener('pagehide', flush);
@@ -477,6 +477,7 @@ export default function App({ initialState }: { initialState: StoredAppState }) 
 
   return (
     <>
+      <button onClick={onLogout} className="fixed left-3 top-2 z-50 rounded-lg border bg-white px-3 py-1 text-xs text-[#5B21B6]">خروج از حساب</button>
       {saveFailed && <div role="alert">ذخیره در مرورگر ناموفق بود. پیش از بستن صفحه از مقاله خروجی بگیرید.</div>}
       {/* Main interactive app (hidden while printing PDF) */}
       <div className="no-print flex h-screen w-full overflow-hidden bg-[#FAF9FD] text-[#171522] dark:bg-[#111018] dark:text-[#F1EFF8]">

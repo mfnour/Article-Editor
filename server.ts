@@ -1,3 +1,4 @@
+import { currentUser, login, logout, requireUser } from './backend/auth';
 import { openQuotaLedger } from './backend/quota';
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local' });
@@ -5,7 +6,6 @@ dotenv.config();
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { timingSafeEqual } from 'node:crypto';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { AI_MODELS, DEFAULT_MODEL_ID } from './src/data/defaults';
@@ -17,16 +17,7 @@ const isProd = process.env.NODE_ENV === 'production';
 
 // Strict JSON body limit to handle reasonable base64 attachments safely
 app.disable('x-powered-by');
-const accessPassword = process.env.APP_ACCESS_PASSWORD;
 app.use((req, res, next) => {
-  if (accessPassword) {
-    const expected = Buffer.from('Basic ' + Buffer.from('article:' + accessPassword).toString('base64'));
-    const supplied = Buffer.from(req.headers.authorization || '');
-    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Chat Article"');
-      res.status(401).send('Authentication required'); return;
-    }
-  }
   if (req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') {
     res.status(403).json({ error: 'درخواست از سایت دیگر مجاز نیست.' }); return;
   }
@@ -34,6 +25,11 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '25mb' }));
+
+app.post('/api/auth/login', login);
+app.post('/api/auth/logout', logout);
+app.get('/api/auth/me', (req, res) => { const username = currentUser(req); if (!username) { res.status(401).json({ error: 'وارد نشده‌اید.' }); return; } res.json({ username }); });
+app.use('/api', requireUser);
 
 const MODEL_LIMITS = new Map(AI_MODELS.map(m => [m.id, m] as const));
 const requestTimes = new Map<string, number[]>();
