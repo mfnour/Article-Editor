@@ -1,19 +1,85 @@
+// backend/database.ts
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+function openAppDatabase(file) {
+  mkdirSync(dirname(file), { recursive: true, mode: 448 });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS workspaces (
+      username TEXT PRIMARY KEY, state TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, credential TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+  `);
+  return db;
+}
+
+// backend/workspace.ts
+var MAX_WORKSPACE_BYTES = 25 * 1024 * 1024;
+var object = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+var optionalStrings = (v, fields) => fields.every((f) => v[f] === void 0 || typeof v[f] === "string");
+var records = (v, fields) => Array.isArray(v) && v.every((x) => object(x) && typeof x.id === "string" && fields.every((f) => typeof x[f] === "string"));
+function validWorkspace(s) {
+  if (!object(s)) return false;
+  return records(s.chats, ["title", "modelId", "createdAt", "updatedAt"]) && s.chats.every((c) => optionalStrings(c, ["libraryId", "categoryId", "journalId", "formatId", "levelId", "articleTypeId"]) && records(c.messages, ["content", "createdAt", "role"]) && c.messages.every((m) => ["user", "assistant"].includes(m.role) && (m.draft === void 0 || object(m.draft) && typeof m.draft.title === "string" && typeof m.draft.content === "string") && (m.attachments === void 0 || records(m.attachments, ["name", "mimeType", "kind"]) && m.attachments.every((a) => ["image", "pdf", "document", "spreadsheet", "note"].includes(a.kind) && optionalStrings(a, ["data", "extractedText", "previewUrl"]))))) && records(s.libraries, ["name"]) && s.libraries.every((l) => records(l.categories, ["name"])) && records(s.journals, ["name", "publisher", "discipline", "citationStyle", "constraints", "template"]) && s.journals.every((j) => strings(j.sections) && Number.isFinite(j.wordLimit) && Number.isFinite(j.abstractWordLimit)) && records(s.formats, ["name", "structure", "description"]) && records(s.levels, ["name", "toneGuideline", "rigorNote"]) && records(s.articleTypes, ["name", "purpose"]) && s.articleTypes.every((t) => strings(t.recommendedSections)) && records(s.skills, ["name", "filename", "content"]) && s.skills.every((v) => typeof v.enabled === "boolean") && records(s.usageLogs, ["timestamp", "chatId", "chatTitle", "modelId"]) && s.usageLogs.every((l) => ["inputTokens", "outputTokens", "quotaUnits"].every((f) => Number.isFinite(l[f]) && l[f] >= 0)) && (s.activeChatId === null || typeof s.activeChatId === "string") && ["light", "dark"].includes(s.theme) && object(s.usageSettings) && ["dailyTokenLimit", "dailyMessageLimit"].every((f) => Number.isSafeInteger(s.usageSettings[f]) && s.usageSettings[f] >= 0);
+}
+function workspaceStore(db) {
+  return {
+    get(username) {
+      const row = db.prepare("SELECT * FROM workspaces WHERE username = ?").get(username);
+      return row ? { state: JSON.parse(String(row.state)), version: Number(row.version), updatedAt: String(row.updated_at) } : { state: null, version: 0, updatedAt: null };
+    },
+    put(username, version, state) {
+      const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (this.get(username).version !== version) {
+          db.exec("COMMIT");
+          return null;
+        }
+        const result = db.prepare(`INSERT INTO workspaces VALUES (?, ?, 1, ?)
+        ON CONFLICT(username) DO UPDATE SET state=excluded.state, version=version+1, updated_at=excluded.updated_at
+        WHERE version=?`).run(username, JSON.stringify(state), updatedAt, version);
+        const saved = result.changes ? this.get(username) : null;
+        db.exec("COMMIT");
+        return saved;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
+  };
+}
+
 // backend/auth.ts
 import { readFileSync } from "node:fs";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-var sessions = /* @__PURE__ */ new Map();
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+var database;
+function configureAuth(db) {
+  database = db;
+}
+var digest = (value) => createHash("sha256").update(value).digest("hex");
+var readUsers = () => JSON.parse(readFileSync(userFile, "utf8"));
+var credential = (user) => digest(user.salt + ":" + user.hash);
 var attempts = /* @__PURE__ */ new Map();
 var userFile = "users";
 var cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").map((part) => part.trim().split("=")));
 function currentUser(req) {
   const token = cookies(req).article_session;
-  const session = token && sessions.get(token);
+  if (!token) return null;
+  const session = database.prepare("SELECT * FROM sessions WHERE token_hash=?").get(digest(token));
   if (!session) return null;
-  if (session.expires < Date.now()) {
-    sessions.delete(token);
-    return null;
+  try {
+    const user = readUsers().find((u) => u.username === session.username);
+    if (Number(session.expires) > Date.now() && user && credential(user) === session.credential) return user.username;
+  } catch {
   }
-  return session.username;
+  database.prepare("DELETE FROM sessions WHERE token_hash=?").run(digest(token));
+  return null;
 }
 function requireUser(req, res, next) {
   if (!currentUser(req)) {
@@ -32,13 +98,15 @@ function login(req, res) {
     return;
   }
   let valid = false;
+  let fingerprint = "";
   try {
-    const users = JSON.parse(readFileSync(userFile, "utf8"));
+    const users = readUsers();
     const user = users.find((item) => item.username === username);
     if (user && password.length <= 1024) {
       const actual = scryptSync(password, Buffer.from(user.salt, "hex"), 64);
       const expected = Buffer.from(user.hash, "hex");
       valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+      fingerprint = credential(user);
     }
   } catch {
   }
@@ -54,23 +122,25 @@ function login(req, res) {
   }
   attempts.delete(key);
   const token = randomBytes(32).toString("hex");
-  sessions.set(token, { username, expires: Date.now() + 8 * 60 * 6e4 });
+  database.prepare("DELETE FROM sessions WHERE expires <= ?").run(Date.now());
+  database.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?)").run(digest(token), username, fingerprint, Date.now() + 8 * 60 * 6e4);
   res.setHeader("Set-Cookie", `article_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${req.secure || req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
   res.json({ username });
 }
 function logout(req, res) {
-  sessions.delete(cookies(req).article_session);
+  const token = cookies(req).article_session;
+  if (token) database.prepare("DELETE FROM sessions WHERE token_hash=?").run(digest(token));
   res.setHeader("Set-Cookie", "article_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
   res.json({ ok: true });
 }
 
 // backend/quota.ts
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
+import { mkdirSync as mkdirSync2 } from "node:fs";
+import { dirname as dirname2 } from "node:path";
 function openQuotaLedger(file) {
-  mkdirSync(dirname(file), { recursive: true, mode: 448 });
-  const db = new DatabaseSync(file);
+  mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
+  const db = new DatabaseSync2(file);
   db.exec(`
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS daily_usage (
@@ -181,19 +251,22 @@ function selectModelForPrompt(text, attachments = []) {
 // server.ts
 dotenv.config({ path: ".env.local" });
 dotenv.config();
+var appDatabase = openAppDatabase(process.env.APP_DB_PATH || ".runtime/app.sqlite");
+configureAuth(appDatabase);
+var workspaces = workspaceStore(appDatabase);
 var app = express();
 var PORT = Number(process.env.PORT || 3e3);
 var isProd = process.env.NODE_ENV === "production";
 app.disable("x-powered-by");
 app.use((req, res, next) => {
-  if (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site") {
+  if (["POST", "PUT", "DELETE"].includes(req.method) && req.headers["sec-fetch-site"] === "cross-site") {
     res.status(403).json({ error: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u0632 \u0633\u0627\u06CC\u062A \u062F\u06CC\u06AF\u0631 \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A." });
     return;
   }
   res.setHeader("X-Content-Type-Options", "nosniff");
   next();
 });
-app.use(express.json({ limit: "25mb" }));
+app.use(express.json({ limit: "26mb" }));
 app.post("/api/auth/login", login);
 app.post("/api/auth/logout", logout);
 app.get("/api/auth/me", (req, res) => {
@@ -205,6 +278,24 @@ app.get("/api/auth/me", (req, res) => {
   res.json({ username });
 });
 app.use("/api", requireUser);
+app.get("/api/workspace", (req, res) => res.json(workspaces.get(currentUser(req))));
+app.put("/api/workspace", (req, res) => {
+  const { state, version } = req.body ?? {};
+  if (!Number.isSafeInteger(version) || version < 0 || !validWorkspace(state)) {
+    res.status(400).json({ error: "\u0633\u0627\u062E\u062A\u0627\u0631 \u0641\u0636\u0627\u06CC \u06A9\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+    return;
+  }
+  if (Buffer.byteLength(JSON.stringify(state), "utf8") > MAX_WORKSPACE_BYTES) {
+    res.status(413).json({ error: "\u0641\u0636\u0627\u06CC \u06A9\u0627\u0631 \u0627\u0632 \u0633\u0642\u0641 \u06F2\u06F5 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A." });
+    return;
+  }
+  const saved = workspaces.put(currentUser(req), version, state);
+  if (!saved) {
+    res.status(409).json({ error: "\u0646\u0633\u062E\u0647 \u062C\u062F\u06CC\u062F\u062A\u0631\u06CC \u0627\u0632 \u0641\u0636\u0627\u06CC \u06A9\u0627\u0631 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0630\u062E\u06CC\u0631\u0647 \u0634\u062F\u0647 \u0627\u0633\u062A." });
+    return;
+  }
+  res.json({ version: saved.version, updatedAt: saved.updatedAt });
+});
 var MODEL_LIMITS = new Map(AI_MODELS.map((m) => [m.id, m]));
 var requestTimes = /* @__PURE__ */ new Map();
 var ledger = openQuotaLedger(process.env.QUOTA_DB_PATH || ".runtime/usage.sqlite");

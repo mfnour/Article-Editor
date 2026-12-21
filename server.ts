@@ -1,4 +1,6 @@
-import { currentUser, login, logout, requireUser } from './backend/auth';
+import { openAppDatabase } from './backend/database';
+import { workspaceStore, validWorkspace, MAX_WORKSPACE_BYTES } from './backend/workspace';
+import { configureAuth, currentUser, login, logout, requireUser } from './backend/auth';
 import { openQuotaLedger } from './backend/quota';
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local' });
@@ -11,6 +13,9 @@ import * as XLSX from 'xlsx';
 import { AI_MODELS, DEFAULT_MODEL_ID } from './src/data/defaults';
 import { selectModelForPrompt } from './src/utils/modelRouter';
 
+const appDatabase = openAppDatabase(process.env.APP_DB_PATH || '.runtime/app.sqlite');
+configureAuth(appDatabase);
+const workspaces = workspaceStore(appDatabase);
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
@@ -18,18 +23,32 @@ const isProd = process.env.NODE_ENV === 'production';
 // Strict JSON body limit to handle reasonable base64 attachments safely
 app.disable('x-powered-by');
 app.use((req, res, next) => {
-  if (req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') {
+  if (['POST','PUT','DELETE'].includes(req.method) && req.headers['sec-fetch-site'] === 'cross-site') {
     res.status(403).json({ error: 'درخواست از سایت دیگر مجاز نیست.' }); return;
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 });
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '26mb' }));
 
 app.post('/api/auth/login', login);
 app.post('/api/auth/logout', logout);
 app.get('/api/auth/me', (req, res) => { const username = currentUser(req); if (!username) { res.status(401).json({ error: 'وارد نشده‌اید.' }); return; } res.json({ username }); });
 app.use('/api', requireUser);
+
+app.get('/api/workspace', (req, res) => res.json(workspaces.get(currentUser(req)!)));
+app.put('/api/workspace', (req, res) => {
+  const { state, version } = req.body ?? {};
+  if (!Number.isSafeInteger(version) || version < 0 || !validWorkspace(state)) {
+    res.status(400).json({error:'ساختار فضای کار معتبر نیست.'}); return;
+  }
+  if (Buffer.byteLength(JSON.stringify(state), 'utf8') > MAX_WORKSPACE_BYTES) {
+    res.status(413).json({error:'فضای کار از سقف ۲۵ مگابایت بیشتر است.'}); return;
+  }
+  const saved = workspaces.put(currentUser(req)!, version, state);
+  if (!saved) { res.status(409).json({error:'نسخه جدیدتری از فضای کار روی سرور ذخیره شده است.'}); return; }
+  res.json({version:saved.version,updatedAt:saved.updatedAt});
+});
 
 const MODEL_LIMITS = new Map(AI_MODELS.map(m => [m.id, m] as const));
 const requestTimes = new Map<string, number[]>();

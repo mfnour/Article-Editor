@@ -2,30 +2,46 @@ import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import App from './App.tsx';
 import { Login } from './components/Login';
-import { loadAppState } from './utils/storage';
+import { WorkspaceClient, downloadWorkspace } from './utils/storage';
 import type { StoredAppState } from './types';
 import './index.css';
 
 function Entry() {
   const [user, setUser] = useState<string | null>(null);
-  const [state, setState] = useState<StoredAppState | null>(null);
+  const [workspace, setWorkspace] = useState<{client:WorkspaceClient;state:StoredAppState;localBackup:StoredAppState|null}|null>(null);
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  async function load(username: string) {
+    setLoading(true); setError(''); setUser(username);
+    try {
+      const client = new WorkspaceClient(username);
+      setWorkspace({client,...await client.load()});
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'بارگیری ناموفق بود.'); }
+    finally { setLoading(false); }
+  }
   useEffect(() => {
     fetch('/api/auth/me').then(async response => {
-      if (response.ok) {
-        const result = await response.json();
-        setUser(result.username);
-        setState(await loadAppState(result.username));
-      }
-    }).finally(() => setLoading(false));
+      if (response.status === 401) { setLoading(false); return; }
+      if (!response.ok) throw Error('بررسی نشست ناموفق بود.');
+      await load((await response.json()).username);
+    }).catch(() => { setError('ارتباط با سرور برقرار نشد.'); setLoading(false); });
   }, []);
-  async function onLogin(username: string) {
-    setState(await loadAppState(username));
-    setUser(username);
-  }
-  if (loading) return <div className="min-h-screen bg-[#FAF9FD]"/>;
-  if (!user || !state) return <Login onLogin={onLogin}/>;
-  return <App key={user} initialState={state} username={user} onLogout={async()=>{ await fetch('/api/auth/logout',{method:'POST'}); setState(null); setUser(null); }}/>;
+  if (loading) return <div role="status" className="p-8">در حال بارگیری فضای کار…</div>;
+  if (error) return <div role="alert" className="p-8">{error}<button onClick={()=>user ? void load(user) : location.reload()} className="mx-3 text-purple-700">تلاش دوباره</button></div>;
+  if (!user || !workspace) return <Login onLogin={load}/>;
+  return <>
+    {workspace.localBackup && <div className="p-3 bg-amber-50">
+      یک نسخه محلی متفاوت وجود دارد.
+      <button className="mx-2 text-purple-700" onClick={()=>downloadWorkspace(workspace.localBackup!)}>دانلود نسخه محلی</button>
+      <button onClick={()=>setWorkspace({...workspace,localBackup:null})}>بستن</button>
+    </div>}
+    <App key={user} initialState={workspace.state} client={workspace.client}
+      onReload={async()=>{await load(user);}}
+      onLogout={async()=> {
+        const response = await fetch('/api/auth/logout',{method:'POST'});
+        if (!response.ok) throw Error('خروج ناموفق بود.');
+        setWorkspace(null); setUser(null);
+      }}/>
+  </>;
 }
-
 createRoot(document.getElementById('root')!).render(<Entry/>);

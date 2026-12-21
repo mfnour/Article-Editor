@@ -25,7 +25,7 @@ import {
   estimateTokens,
 } from './utils/articleLogic';
 import { selectModelForPrompt } from './utils/modelRouter';
-import { saveAppState } from './utils/storage';
+import { WorkspaceClient, StorageError, downloadWorkspace } from './utils/storage';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
@@ -36,7 +36,7 @@ import { UsageView } from './components/UsageView';
 import { AnalysisToolsView } from './components/AnalysisToolsView';
 import { BrandAvatar } from './components/BrandAvatar';
 
-export default function App({ initialState, username, onLogout }: { initialState: StoredAppState; username: string; onLogout: () => void }) {
+export default function App({ initialState, client, onReload, onLogout }: { initialState: StoredAppState; client: WorkspaceClient; onReload: () => Promise<void>; onLogout: () => Promise<void> }) {
   const [state, setState] = useState(initialState);
   const [view, setView] = useState<AppView>('chat');
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
@@ -62,7 +62,10 @@ export default function App({ initialState, username, onLogout }: { initialState
   });
 
   const [draftMessageId, setDraftMessageId] = useState<string | null>(null);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveStatus, setSaveStatus] = useState('ذخیره شد');
+  const [saveError, setSaveError] = useState<StorageError | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [leaving, setLeaving] = useState(false);
 
   const [printPayload, setPrintPayload] = useState<{
     title: string;
@@ -78,14 +81,30 @@ export default function App({ initialState, username, onLogout }: { initialState
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
   }, [state.theme]);
 
-  // Persist app state cleanly
+  async function persist() {
+    setSaveStatus('در حال ذخیره…');
+    try { await client.save(state); setSaveStatus('ذخیره شد'); setSaveError(null); return true; }
+    catch (error) {
+      setSaveStatus('ذخیره ناموفق');
+      setSaveError(error instanceof StorageError ? error : new StorageError('اتصال به سرور ناموفق بود.'));
+      return false;
+    }
+  }
   useEffect(() => {
-    const flush = async () => setSaveFailed(!await saveAppState(state, username));
-    const timer = isStreaming ? setTimeout(flush, 250) : undefined;
-    if (!isStreaming) void flush();
+    if (leaving || state === initialState && retry === 0) return;
+    setSaveStatus('در انتظار ذخیره…');
+    const timer = setTimeout(() => void persist(), 500);
+    const flush = () => { void client.save(state).catch(() => {}); };
     window.addEventListener('pagehide', flush);
     return () => { clearTimeout(timer); window.removeEventListener('pagehide', flush); };
-  }, [state, isStreaming]);
+  }, [state, retry, client, leaving]);
+  async function leave() {
+    if (isStreaming || leaving) return;
+    setLeaving(true);
+    try { if (await persist()) await onLogout(); }
+    catch { setSaveError(new StorageError('خروج ناموفق بود. دوباره تلاش کنید.')); }
+    finally { setLeaving(false); }
+  }
 
   const activeChat = useMemo(
     () => state.chats.find((c) => c.id === state.activeChatId) || null,
@@ -477,8 +496,18 @@ export default function App({ initialState, username, onLogout }: { initialState
 
   return (
     <>
-      <button onClick={onLogout} className="fixed left-3 top-2 z-50 rounded-lg border bg-white px-3 py-1 text-xs text-[#5B21B6]">خروج از حساب</button>
-      {saveFailed && <div role="alert">ذخیره در مرورگر ناموفق بود. پیش از بستن صفحه از مقاله خروجی بگیرید.</div>}
+      <div className="fixed left-3 top-2 z-50 flex gap-2 rounded-lg bg-white p-2 text-xs text-[#5B21B6]">
+        <span role="status">{saveStatus}</span>
+        <button disabled={leaving || isStreaming} onClick={()=>void leave()}>خروج از حساب</button>
+      </div>
+      {saveError && <div role="alert" className="relative z-50 bg-amber-50 p-4">
+        {saveError.message}
+        <button className="mx-2" onClick={()=>downloadWorkspace(state)}>دانلود تغییرات محلی</button>
+        {saveError.status === 409
+          ? <button onClick={()=>void onReload()}>بارگیری نسخه سرور</button>
+          : <button onClick={()=>setRetry(n=>n+1)}>تلاش دوباره</button>}
+        {saveError.status === 401 && <button className="mx-2" onClick={()=>location.reload()}>ورود مجدد</button>}
+      </div>}
       {/* Main interactive app (hidden while printing PDF) */}
       <div className="no-print flex h-screen w-full overflow-hidden bg-[#FAF9FD] text-[#171522] dark:bg-[#111018] dark:text-[#F1EFF8]">
         {/* Right RTL Sidebar */}
