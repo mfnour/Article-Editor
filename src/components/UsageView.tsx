@@ -97,7 +97,7 @@ export function UsageView({
               min={0}
               value={tokenLimitInput}
               onChange={(e) => setTokenLimitInput(e.target.value)}
-              placeholder="بدون محدودیت"
+              placeholder="پیش‌فرض سرور"
               className="w-full rounded-lg border border-[#DBD5E9] bg-transparent px-3 py-2 text-[13px] tabular-nums focus:border-[#7C3AED] focus:outline-none dark:border-[#322C47]"
             />
           </div>
@@ -110,7 +110,7 @@ export function UsageView({
               min={0}
               value={msgLimitInput}
               onChange={(e) => setMsgLimitInput(e.target.value)}
-              placeholder="بدون محدودیت"
+              placeholder="پیش‌فرض سرور"
               className="w-full rounded-lg border border-[#DBD5E9] bg-transparent px-3 py-2 text-[13px] tabular-nums focus:border-[#7C3AED] focus:outline-none dark:border-[#322C47]"
             />
           </div>
@@ -156,7 +156,7 @@ export function UsageView({
             <span>
               {hasTokenLimit
                 ? `سقف: ${formatPersianNumber(usageSettings.dailyTokenLimit)}`
-                : 'سقف تنظیم نشده'}
+                : 'سقف پیش‌فرض سرور'}
             </span>
           </div>
         </div>
@@ -181,7 +181,7 @@ export function UsageView({
             <span>
               {hasMsgLimit
                 ? `سقف: ${formatPersianNumber(usageSettings.dailyMessageLimit)}`
-                : 'سقف تنظیم نشده'}
+                : 'سقف پیش‌فرض سرور'}
             </span>
           </div>
         </div>

@@ -4,8 +4,8 @@ export async function processUploadedFile(file: File): Promise<ChatAttachment> {
   const mimeType = file.type || 'application/octet-stream';
   const image = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeType);
   if (!file.size || file.size > 15 * 1024 * 1024) throw Error('یک فایل غیرخالی با حجم حداکثر ۱۵ مگابایت انتخاب کنید.');
-  if (!image && !/\.(docx|xlsx?|csv|txt|md|markdown|rtf|tex|json)$/i.test(file.name))
-    throw Error('این قالب پشتیبانی نمی‌شود. متن، Word، Excel یا تصویر انتخاب کنید.');
+  if (!image && !/\.(pdf|docx|xlsx?|csv|txt|md|markdown|rtf|tex|json)$/i.test(file.name))
+    throw Error('این قالب پشتیبانی نمی‌شود. متن، PDF، Word، Excel یا تصویر انتخاب کنید.');
 
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

@@ -217,7 +217,7 @@ export function ChatView({
       {/* Drag overlay */}
       {isDragging && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[#F5F1FE]/92 text-[14px] font-semibold text-[#5B21B6] dark:bg-[#231B3A]/92 dark:text-[#DDD6FE]">
-          فایل‌ها را اینجا رها کنید (Word, اکسل، تصویر، نوت)
+          فایل‌ها را اینجا رها کنید (Word, PDF, اکسل، تصویر، نوت)
         </div>
       )}
 
@@ -491,7 +491,7 @@ export function ChatView({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".docx,.xlsx,.xls,.csv,.txt,.md,.rtf,.tex,.json,image/png,image/jpeg,image/webp,image/gif"
+            accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md,.rtf,.tex,.json,image/png,image/jpeg,image/webp,image/gif"
             onChange={(e) => e.target.files && handleFiles(e.target.files)}
             className="hidden"
           />
@@ -499,7 +499,7 @@ export function ChatView({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             aria-label="آپلود فایل (Word, Excel, تصویر, نوت)"
-            title="آپلود فایل (Word، اکسل، تصویر، نوت)"
+            title="آپلود فایل (Word، PDF، اکسل، تصویر، نوت)"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5C5570] transition-colors hover:bg-[#F1ECFC] hover:text-[#6D28D9] dark:text-[#A9A2BD] dark:hover:bg-[#27213B] dark:hover:text-[#C4B5FD]"
           >
             <Paperclip className="h-4 w-4" />

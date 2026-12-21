@@ -35,3 +35,19 @@ test('article tools preserve Persian suffixes, punctuation and citation ranges',
   assert.deepEqual(refs.missingReferences,['3','4','5']);
   assert.equal(evaluateCitations('## مقدمه\nمتن مقاله', 'apa', {requireSectionHeading:true}).totalCount, 0);
 });
+
+test('global budget is shared across distinct clients', () => {
+  const ledger = openQuotaLedger(':memory:');
+  try {
+    const first = ledger.reserve('2026-12-21','client-a',10,40,100,10,60);
+    assert.equal(first?.output,40);
+    assert.equal(ledger.reserve('2026-12-21','client-b',10,40,100,10,60),null);
+    first!.settle(20);
+    assert.equal(ledger.reserve('2026-12-21','client-b',10,100,100,10,60)?.output,30);
+  } finally { ledger.close(); }
+});
+
+test('author-year citations flag missing entries', () => {
+  const result = evaluateCitations('Findings (Smith, 2021; Jones, 2023).\n## References\nSmith, A. (2021). A study of evidence.', 'apa');
+  assert.deepEqual(result.missingReferences,['jones 2023']);
+});

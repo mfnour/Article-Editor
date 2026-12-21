@@ -5,6 +5,7 @@ dotenv.config();
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import { timingSafeEqual } from 'node:crypto';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { AI_MODELS, DEFAULT_MODEL_ID } from './src/data/defaults';
@@ -15,6 +16,23 @@ const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 
 // Strict JSON body limit to handle reasonable base64 attachments safely
+app.disable('x-powered-by');
+const accessPassword = process.env.APP_ACCESS_PASSWORD;
+app.use((req, res, next) => {
+  if (accessPassword) {
+    const expected = Buffer.from('Basic ' + Buffer.from('article:' + accessPassword).toString('base64'));
+    const supplied = Buffer.from(req.headers.authorization || '');
+    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="Chat Article"');
+      res.status(401).send('Authentication required'); return;
+    }
+  }
+  if (req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') {
+    res.status(403).json({ error: 'درخواست از سایت دیگر مجاز نیست.' }); return;
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 app.use(express.json({ limit: '25mb' }));
 
 const MODEL_LIMITS = new Map(AI_MODELS.map(m => [m.id, m] as const));
@@ -84,6 +102,26 @@ app.post('/api/files/parse', async (req: Request, res: Response) => {
     }
 
     const ext = path.extname(rawName).toLowerCase();
+    if (ext === '.pdf' || mimeType === 'application/pdf') {
+      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const task = getDocument({ data: new Uint8Array(buffer), useSystemFonts: false });
+      try {
+        const document = await task.promise;
+        const pages: string[] = [];
+        for (let n = 1; n <= Math.min(document.numPages, 100); n++) {
+          const page = await document.getPage(n);
+          const content = await page.getTextContent();
+          pages.push(content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join(''));
+          page.cleanup();
+        }
+        const text = pages.join('\n\n').trim();
+        if (!text) { res.status(422).json({error:'PDF متن قابل استخراج ندارد. برای فایل اسکن‌شده ابتدا OCR انجام دهید.'}); return; }
+        if (document.numPages > 100 || text.length > 120000) {
+          res.status(413).json({error:'PDF بیش از ۱۰۰ صفحه یا ۱۲۰ هزار نویسه دارد. بخش مورد نیاز را جدا کنید.'}); return;
+        }
+        res.json({name:rawName,kind:'document',extractedText:text}); return;
+      } finally { await task.destroy(); }
+    }
 
     if (
       ext === '.docx' ||
@@ -116,6 +154,7 @@ app.post('/api/files/parse', async (req: Request, res: Response) => {
         if (!sheet['!ref']) continue;
         const range = XLSX.utils.decode_range(sheet['!ref']);
         range.e.c = Math.min(range.e.c, range.s.c + 19);
+        range.e.r = Math.min(range.e.r, range.s.r + 119);
         const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, defval: '' });
         const md = buildMarkdownTable(rows);
         if (md) {
@@ -152,8 +191,7 @@ app.post('/api/files/parse', async (req: Request, res: Response) => {
 
     res.status(415).json({ error: 'فرمت فایل برای استخراج متنی پشتیبانی نمی‌شود.' });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'خطا در خواندن فایل.';
-    res.status(500).json({ error: `خطا در پردازش فایل: ${message}` });
+    res.status(422).json({ error: 'فایل قابل پردازش نیست یا ساختار آن آسیب دیده است.' });
   }
 });
 
@@ -272,7 +310,7 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
   const requestCap = capped(settings?.dailyMessageLimit, 100);
   const estimatedInput = Math.ceil(inputChars / 3.2);
   if (estimatedInput > limits.inputLimit) { res.status(413).json({ error: 'متن گفتگو از سقف این مدل بیشتر است.' }); return; }
-  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap);
+  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap, Math.max(1000, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 60000));
   if (!reservation) { res.status(429).json({ error: 'بودجه روزانه برای این درخواست کافی نیست.' }); return; }
   const outputBudget = reservation.output;
   recent.push(now); requestTimes.set(ip, recent);
@@ -328,6 +366,13 @@ app.post('/api/article/chat', async (req: Request, res: Response) => {
     send({ type: 'done', model, usage: { inputTokens: actualInput, outputTokens: actualOutput } });
   } catch { if (!controller.signal.aborted) send({ type: 'error', error: 'جریان پاسخ مدل قطع شد.' }); }
   finally { res.end(); reader.releaseLock(); }
+});
+
+app.use('/api', (_req, res) => res.status(404).json({error:'مسیر API یافت نشد.'}));
+app.use((error: any, _req: Request, res: Response, next: express.NextFunction) => {
+  if (res.headersSent) { next(error); return; }
+  const status = error?.status === 413 ? 413 : error?.status === 400 ? 400 : 500;
+  res.status(status).json({error: status === 413 ? 'حجم درخواست بیش از حد مجاز است.' : status === 400 ? 'ساختار درخواست معتبر نیست.' : 'خطای داخلی سرور.'});
 });
 
 // Mount Vite in dev or serve static dist in production

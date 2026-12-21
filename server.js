@@ -18,20 +18,23 @@ function openQuotaLedger(file) {
   const adjust = db.prepare("UPDATE daily_usage SET tokens = max(0,tokens + ?), requests = max(0,requests + ?) WHERE day = ? AND client = ?");
   const prune = db.prepare("DELETE FROM daily_usage WHERE day < ?");
   return {
-    reserve(day, client, input, desired, cap, requestCap) {
+    reserve(day, client, input, desired, cap, requestCap, globalCap = Number.MAX_SAFE_INTEGER) {
       db.exec("BEGIN IMMEDIATE");
       try {
         prune.run(day);
         const row = read2.get(day, client);
-        const output = Math.min(desired, cap - Number(row?.tokens ?? 0) - input);
+        const global = read2.get(day, "*");
+        const output = Math.min(desired, cap - Number(row?.tokens ?? 0) - input, globalCap - Number(global?.tokens ?? 0) - input);
         if (output < 1 || Number(row?.requests ?? 0) >= requestCap) {
           db.exec("COMMIT");
           return null;
         }
         reserve.run(day, client, input + output);
+        reserve.run(day, "*", input + output);
         db.exec("COMMIT");
         return { output, settle(tokens, charged = true) {
           adjust.run(tokens - input - output, charged ? 0 : -1, day, client);
+          adjust.run(tokens - input - output, charged ? 0 : -1, day, "*");
         } };
       } catch (error) {
         db.exec("ROLLBACK");
@@ -47,6 +50,7 @@ import dotenv from "dotenv";
 import express from "express";
 import path from "path";
 import fs from "fs";
+import { timingSafeEqual } from "node:crypto";
 import mammoth from "mammoth";
 import * as XLSX from "xlsx";
 
@@ -115,6 +119,25 @@ dotenv.config();
 var app = express();
 var PORT = Number(process.env.PORT || 3e3);
 var isProd = process.env.NODE_ENV === "production";
+app.disable("x-powered-by");
+var accessPassword = process.env.APP_ACCESS_PASSWORD;
+app.use((req, res, next) => {
+  if (accessPassword) {
+    const expected = Buffer.from("Basic " + Buffer.from("article:" + accessPassword).toString("base64"));
+    const supplied = Buffer.from(req.headers.authorization || "");
+    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
+      res.setHeader("WWW-Authenticate", 'Basic realm="Chat Article"');
+      res.status(401).send("Authentication required");
+      return;
+    }
+  }
+  if (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site") {
+    res.status(403).json({ error: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u0632 \u0633\u0627\u06CC\u062A \u062F\u06CC\u06AF\u0631 \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A." });
+    return;
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  next();
+});
 app.use(express.json({ limit: "25mb" }));
 var MODEL_LIMITS = new Map(AI_MODELS.map((m) => [m.id, m]));
 var requestTimes = /* @__PURE__ */ new Map();
@@ -167,6 +190,33 @@ app.post("/api/files/parse", async (req, res) => {
       return;
     }
     const ext = path.extname(rawName).toLowerCase();
+    if (ext === ".pdf" || mimeType === "application/pdf") {
+      const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const task = getDocument({ data: new Uint8Array(buffer), useSystemFonts: false });
+      try {
+        const document = await task.promise;
+        const pages = [];
+        for (let n = 1; n <= Math.min(document.numPages, 100); n++) {
+          const page = await document.getPage(n);
+          const content = await page.getTextContent();
+          pages.push(content.items.map((item) => "str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "").join(""));
+          page.cleanup();
+        }
+        const text = pages.join("\n\n").trim();
+        if (!text) {
+          res.status(422).json({ error: "PDF \u0645\u062A\u0646 \u0642\u0627\u0628\u0644 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0646\u062F\u0627\u0631\u062F. \u0628\u0631\u0627\u06CC \u0641\u0627\u06CC\u0644 \u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647 \u0627\u0628\u062A\u062F\u0627 OCR \u0627\u0646\u062C\u0627\u0645 \u062F\u0647\u06CC\u062F." });
+          return;
+        }
+        if (document.numPages > 100 || text.length > 12e4) {
+          res.status(413).json({ error: "PDF \u0628\u06CC\u0634 \u0627\u0632 \u06F1\u06F0\u06F0 \u0635\u0641\u062D\u0647 \u06CC\u0627 \u06F1\u06F2\u06F0 \u0647\u0632\u0627\u0631 \u0646\u0648\u06CC\u0633\u0647 \u062F\u0627\u0631\u062F. \u0628\u062E\u0634 \u0645\u0648\u0631\u062F \u0646\u06CC\u0627\u0632 \u0631\u0627 \u062C\u062F\u0627 \u06A9\u0646\u06CC\u062F." });
+          return;
+        }
+        res.json({ name: rawName, kind: "document", extractedText: text });
+        return;
+      } finally {
+        await task.destroy();
+      }
+    }
     if (ext === ".docx" || mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
       const result = await mammoth.extractRawText({ buffer });
       const text = result.value.trim().slice(0, 12e4);
@@ -190,6 +240,7 @@ app.post("/api/files/parse", async (req, res) => {
         if (!sheet["!ref"]) continue;
         const range = XLSX.utils.decode_range(sheet["!ref"]);
         range.e.c = Math.min(range.e.c, range.s.c + 19);
+        range.e.r = Math.min(range.e.r, range.s.r + 119);
         const rows = XLSX.utils.sheet_to_json(sheet, { range, header: 1, defval: "" });
         const md = buildMarkdownTable(rows);
         if (md) {
@@ -221,8 +272,7 @@ ${md}`);
     }
     res.status(415).json({ error: "\u0641\u0631\u0645\u062A \u0641\u0627\u06CC\u0644 \u0628\u0631\u0627\u06CC \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0645\u062A\u0646\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0646\u0645\u06CC\u200C\u0634\u0648\u062F." });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "\u062E\u0637\u0627 \u062F\u0631 \u062E\u0648\u0627\u0646\u062F\u0646 \u0641\u0627\u06CC\u0644.";
-    res.status(500).json({ error: `\u062E\u0637\u0627 \u062F\u0631 \u067E\u0631\u062F\u0627\u0632\u0634 \u0641\u0627\u06CC\u0644: ${message}` });
+    res.status(422).json({ error: "\u0641\u0627\u06CC\u0644 \u0642\u0627\u0628\u0644 \u067E\u0631\u062F\u0627\u0632\u0634 \u0646\u06CC\u0633\u062A \u06CC\u0627 \u0633\u0627\u062E\u062A\u0627\u0631 \u0622\u0646 \u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647 \u0627\u0633\u062A." });
   }
 });
 function buildContentBlocks(msg) {
@@ -336,7 +386,7 @@ app.post("/api/article/chat", async (req, res) => {
     res.status(413).json({ error: "\u0645\u062A\u0646 \u06AF\u0641\u062A\u06AF\u0648 \u0627\u0632 \u0633\u0642\u0641 \u0627\u06CC\u0646 \u0645\u062F\u0644 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A." });
     return;
   }
-  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap);
+  const reservation = ledger.reserve(day, ip, estimatedInput, desiredOutput, tokenCap, requestCap, Math.max(1e3, Number(process.env.GLOBAL_DAILY_TOKEN_LIMIT) || 6e4));
   if (!reservation) {
     res.status(429).json({ error: "\u0628\u0648\u062F\u062C\u0647 \u0631\u0648\u0632\u0627\u0646\u0647 \u0628\u0631\u0627\u06CC \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A." });
     return;
@@ -412,6 +462,15 @@ app.post("/api/article/chat", async (req, res) => {
     res.end();
     reader.releaseLock();
   }
+});
+app.use("/api", (_req, res) => res.status(404).json({ error: "\u0645\u0633\u06CC\u0631 API \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." }));
+app.use((error, _req, res, next) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  const status = error?.status === 413 ? 413 : error?.status === 400 ? 400 : 500;
+  res.status(status).json({ error: status === 413 ? "\u062D\u062C\u0645 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A." : status === 400 ? "\u0633\u0627\u062E\u062A\u0627\u0631 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." : "\u062E\u0637\u0627\u06CC \u062F\u0627\u062E\u0644\u06CC \u0633\u0631\u0648\u0631." });
 });
 async function startServer() {
   if (!isProd) {

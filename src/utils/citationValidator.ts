@@ -61,6 +61,20 @@ export function evaluateCitations(text: string, style: CitationStyle, options: {
   }
   const listed = new Set(entries.map((e,i)=> Number(numbered.exec(asciiDigits(e.raw))?.[1] || numbered.exec(asciiDigits(e.raw))?.[2]) || i+1));
   const missingReferences = [...cited].filter(n=>!listed.has(n)).map(String);
+  if (body && ['apa','harvard','chicago'].includes(style)) {
+    const normalize = (value: string) => asciiDigits(value).replaceAll('ي','ی').replaceAll('ك','ک').toLowerCase();
+    const bibliography = entries.map(e => normalize(e.raw));
+    const citations = normalize(body).matchAll(/\(([^()]{1,160})\)/gu);
+    for (const match of citations) for (const part of match[1].split(/[;؛]/)) {
+      const date = year.exec(part)?.[0];
+      const author = part.trim().match(/^[\p{L}\p{M}‌-]+/u)?.[0];
+      if (!date || !author) continue;
+      if (!bibliography.some(e => e.includes(author) && e.includes(date))) {
+        const label = author + ' ' + date;
+        if (!missingReferences.includes(label)) missingReferences.push(label);
+      }
+    }
+  }
   const uncitedReferences = cited.size ? [...listed].filter(n=>!cited.has(n)) : [];
   return { entries, totalCount:entries.length, validCount:entries.filter(e=>e.status==='valid').length,
     warningCount:entries.filter(e=>e.status==='warning').length,errorCount:entries.filter(e=>e.status==='error').length,
