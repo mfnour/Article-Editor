@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, BookOpenText, Check, ChevronDown, FilePenLine, GraduationCap, Layers3, LockKeyhole, RefreshCw, SearchCheck, ShieldCheck, ClipboardList, Calculator, Users, Menu, X, Library, LayoutGrid } from 'lucide-react';
 import './landing.css';
+import { LandingInformation } from './LandingInformation';
 import { ResearchDirectory, ResearchBlog } from './ResearchDirectory';
 import researchImage from '../assets/images/research-library.png';
 
@@ -76,7 +77,7 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
   return <main className="landing" dir="rtl">
     <header className="landing-header"><div className="landing-container nav-inner">
       <a className="brand" href="#top" aria-label="چت آرتیکل، صفحه نخست"><span className="brand-mark"><BookOpenText size={22}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></a>
-      <button className="mobile-menu-toggle" aria-label={menuOpen?'بستن منو':'باز کردن منو'} aria-expanded={menuOpen} aria-controls="public-navigation" onClick={()=>setMenuOpen(!menuOpen)}>{menuOpen?<X size={20}/>:<Menu size={20}/>}</button><nav id="public-navigation" className={`nav-links ${menuOpen?'is-open':''}`} aria-label="ناوبری اصلی" onClick={()=>setMenuOpen(false)}><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="#audience">برای چه کسانی؟</a><a href="#how">چطور کار می‌کند؟</a></nav>
+      <button className="mobile-menu-toggle" aria-label={menuOpen?'بستن منو':'باز کردن منو'} aria-expanded={menuOpen} aria-controls="public-navigation" onClick={()=>setMenuOpen(!menuOpen)}>{menuOpen?<X size={20}/>:<Menu size={20}/>}</button><nav id="public-navigation" className={`nav-links ${menuOpen?'is-open':''}`} aria-label="ناوبری اصلی" onClick={()=>setMenuOpen(false)}><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="#faq">پرسش‌های پرتکرار</a><a href="#about">درباره ما</a><a href="#contact">تماس با ما</a></nav>
       <div className="nav-actions"><button className="nav-login" onClick={()=>open('login')}>ورود</button><button className="button button-primary nav-register" onClick={()=>open('register')}>شروع کنید <ArrowLeft size={17}/></button></div>
     </div></header>
     <div className="app-context landing-container"><span><LayoutGrid size={15}/> فضای پژوهش دانشگاهی</span><span>مطالعه، نگارش و مدیریت منابع</span></div>
@@ -93,7 +94,8 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
     <section id="audience" className="audience-section"><div className="landing-container audience-inner"><div className="audience-intro"><span className="section-label">برای جامعه دانشگاهی</span><h2>هر جای مسیر علمی که هستید، اینجا برای شماست.</h2><p>ابزارها با هدف و سطح پژوهش شما همراه می‌شوند؛ از تکلیف پژوهشی تا مقاله قابل ارسال.</p></div><div className="audience-cards"><article><span className="audience-icon"><GraduationCap size={25}/></span><h3>دانشجویان</h3><p>در تمام مقاطع و رشته‌ها؛ برای پروژه، مقاله، پایان‌نامه، رساله و تز دکتری.</p><button onClick={()=>open('register','student')}>ثبت‌نام دانشجویی <ArrowLeft size={17}/></button></article><article><span className="audience-icon"><Users size={25}/></span><h3>استادان و پژوهشگران</h3><p>برای توسعه ایده، تدوین مقاله و تنظیم متن متناسب با مجلات و حوزه‌های تخصصی.</p><button onClick={()=>open('register','professor')}>ثبت‌نام استادان <ArrowLeft size={17}/></button></article></div></div></section>
     <section id="how" className="section landing-container how-section"><div className="section-heading"><span className="section-label">مسیر کار</span><h2>پژوهش را قدم‌به‌قدم پیش ببرید</h2></div><div className="steps">{steps.map((step,index)=><div key={step}><span>۰{index+1}</span><h3>{step}</h3></div>)}</div></section>
     <ResearchBlog/>
+    <LandingInformation/>
     <section className="closing landing-container"><div><span><BookOpenText size={17}/> وقت شروع است</span><h2>پژوهش بعدی شما از اینجا آغاز می‌شود.</h2><p>فضای کارتان را بسازید و ایده را به یک مسیر علمی روشن تبدیل کنید.</p></div><button className="button button-light" onClick={()=>open('register')}>ساخت حساب کاربری <ArrowLeft size={18}/></button></section>
-    <footer className="landing-footer landing-container"><div className="brand"><span className="brand-mark"><BookOpenText size={19}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></div><nav className="footer-links" aria-label="پیوندهای پایین صفحه"><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="/login">ورود</a><a href="/register">ثبت‌نام</a></nav><span>© {new Date().getFullYear()} چت آرتیکل</span></footer>
+    <footer className="landing-footer landing-container"><div className="brand"><span className="brand-mark"><BookOpenText size={19}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></div><nav className="footer-links" aria-label="پیوندهای پایین صفحه"><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="#faq">پرسش‌های پرتکرار</a><a href="#about">درباره ما</a><a href="#contact">تماس با ما</a><a href="/login">ورود</a><a href="/register">ثبت‌نام</a></nav><span>© {new Date().getFullYear()} چت آرتیکل</span></footer>
   </main>;
 }
