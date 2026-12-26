@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, MessageSquarePlus, Sparkles } from 'lucide-react';
+import { Check, MessageSquarePlus, Settings2 } from 'lucide-react';
 import type { AIModelConfig, ModelTierId, PowerTier } from '../types';
 import { AI_MODELS, getModelConfig, POWER_TIERS } from '../data/defaults';
 
@@ -100,7 +100,7 @@ export function ModelClassificationTable({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[13px] font-bold text-[#4C1D95] dark:text-[#EDE9FE]">
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Settings2 className="h-3.5 w-3.5" />
                   <span>حالت خودکار (انتخاب هوشمند مدل و سطح)</span>
                 </span>
                 {recommendedCfg && (

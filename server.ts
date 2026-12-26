@@ -1,7 +1,7 @@
 import { accountLimits, effectiveLimits } from './backend/usage-policy';
 import { openAppDatabase } from './backend/database';
 import { workspaceStore, validWorkspace, MAX_WORKSPACE_BYTES } from './backend/workspace';
-import { configureAuth, currentUser, login, logout, requireUser } from './backend/auth';
+import { configureAuth, currentUser, login, logout, requireUser, register, captcha } from './backend/auth';
 import { openQuotaLedger } from './backend/quota';
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local' });
@@ -32,6 +32,8 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '26mb' }));
 
+app.get('/api/auth/captcha', captcha);
+app.post('/api/auth/register', register);
 app.post('/api/auth/login', login);
 app.post('/api/auth/logout', logout);
 app.get('/api/auth/me', (req, res) => { const username = currentUser(req); if (!username) { res.status(401).json({ error: 'وارد نشده‌اید.' }); return; } res.json({ username }); });

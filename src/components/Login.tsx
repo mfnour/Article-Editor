@@ -1,29 +1,90 @@
-import { useState, type FormEvent } from 'react';
-import { BrandAvatar } from './BrandAvatar';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, BookOpenText, Check, ChevronDown, FilePenLine, GraduationCap, Layers3, LockKeyhole, RefreshCw, SearchCheck, ShieldCheck, ClipboardList, Calculator, Users } from 'lucide-react';
+import './landing.css';
+import { ResearchDirectory, ResearchBlog } from './ResearchDirectory';
+import researchImage from '../assets/images/research-library.png';
+
+type Mode = 'login' | 'register';
+type Role = 'student' | 'professor';
+const features = [
+  { icon: SearchCheck, title: 'از ایده تا مسئله پژوهش', text: 'موضوع را صورت‌بندی کنید، مسیر پژوهش را بسازید و منابع را با دقت بیشتری بررسی کنید.' },
+  { icon: FilePenLine, title: 'نگارش و بازنویسی علمی', text: 'برای مقاله، پایان‌نامه، رساله و متن کنفرانسی پیش‌نویس‌های منظم‌تر آماده کنید.' },
+  { icon: Layers3, title: 'هماهنگ با قالب مقصد', text: 'ساختار نوشته را با نوع مقاله، سطح علمی و الزامات مجله یا کنفرانس تطبیق دهید.' },
+];
+features.push({icon: BookOpenText, title:'کتابخانه پروژه‌ها',text:'منابع و نوشته‌های مرتبط با هر پروژه را در کتابخانه‌های مجزا سازمان‌دهی کنید.'},{icon: ShieldCheck,title:'بررسی استنادها',text:'ارجاع‌های متن و فهرست منابع را بررسی کنید و موارد نیازمند بازبینی را پیدا کنید.'},{icon: ClipboardList,title:'بازبینی و خروجی',text:'متن را از نظر نگارش و ساختار مرور کنید و برای ادامه ویرایش خروجی بگیرید.'});
+const steps = ['پروژه و هدف خود را تعریف کنید', 'با ابزارهای پژوهشی پیش بروید', 'متن را بازبینی و آماده ارائه کنید'];
+
+function ResearchNetwork() {
+  const links = [[105,170,275,115],[275,115,450,210],[450,210,650,110],[650,110,835,190],[835,190,1050,105],[105,170,205,375],[205,375,450,210],[450,210,575,415],[575,415,835,190],[835,190,985,400],[205,375,345,615],[345,615,575,415],[575,415,760,640],[760,640,985,400],[985,400,1120,625]];
+  const nodes = [
+    {x:105,y:170,kind:'book',tone:'blue'},{x:275,y:115,kind:'dot',tone:'blue'},{x:450,y:210,kind:'paper',tone:'violet'},
+    {x:650,y:110,kind:'dot',tone:'teal'},{x:835,y:190,kind:'book',tone:'teal'},{x:1050,y:105,kind:'paper',tone:'gold'},
+    {x:205,y:375,kind:'paper',tone:'gold'},{x:575,y:415,kind:'book',tone:'blue'},{x:985,y:400,kind:'paper',tone:'violet'},
+    {x:345,y:615,kind:'book',tone:'violet'},{x:760,y:640,kind:'paper',tone:'teal'},{x:1120,y:625,kind:'dot',tone:'blue'},
+  ];
+  return <div className="research-network" aria-hidden="true"><div className="network-aura aura-blue"/><div className="network-aura aura-peach"/><div className="network-aura aura-teal"/><div className="network-grain"/><svg viewBox="0 0 1200 760" preserveAspectRatio="xMidYMid slice" role="presentation"><defs><linearGradient id="networkLine" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#6ca1fa" stopOpacity=".25"/><stop offset=".5" stopColor="#9282db" stopOpacity=".48"/><stop offset="1" stopColor="#37b6b0" stopOpacity=".23"/></linearGradient></defs>{links.map(([x1,y1,x2,y2],index)=><line key={index} className="network-link" x1={x1} y1={y1} x2={x2} y2={y2} style={{animationDelay:`-${index*.7}s`}}/>)}{nodes.map((node,index)=><g key={index} className={`network-node network-${node.tone}`} transform={`translate(${node.x} ${node.y})`} style={{animationDelay:`-${index*.83}s`,animationDuration:`${8+index%4*2}s`}}><circle className="node-halo" r={node.kind==='dot'?18:42}/>{node.kind==='dot'?<circle className="node-dot" r="7"/>:<><circle className="node-disc" r="31"/>{node.kind==='book'?<g className="node-icon"><path d="M-19-14Q-8-18 0-12Q8-18 19-14V15Q8 11 0 17Q-8 11-19 15Z"/><path d="M0-12V17M-13-6Q-7-8-4-6M5-6Q11-8 14-6M-13 1Q-7-1-4 1M5 1Q11-1 14 1"/></g>:<g className="node-icon"><path d="M-14-19H7L16-10V19H-14Z"/><path d="M7-19V-10H16M-8-3H9M-8 4H9M-8 11H5"/></g>}</>}</g>)}</svg></div>;
+}
 
 export function Login({ onLogin }: { onLogin: (username: string) => void }) {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const mode: Mode | null = location.pathname === '/login' ? 'login' : location.pathname === '/register' ? 'register' : null;
+  const [role, setRole] = useState<Role>(new URLSearchParams(location.search).get('role') === 'professor' ? 'professor' : 'student');
+  const [form, setForm] = useState({ fullName:'', username:'', password:'', university:'', field:'', level:'', nationalId:'', captchaAnswer:'' });
+  const [challenge, setChallenge] = useState<{id:string;question:string}|null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true); setError('');
+  const [projectType, setProjectType] = useState('مقاله علمی');
+  const [wordTarget, setWordTarget] = useState('3000');
+  async function refreshCaptcha() {
+    setChallenge(null);
+    setForm(previous => ({...previous, captchaAnswer:''}));
     try {
-      const response = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username,password}) });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error || 'ورود انجام نشد.');
-      setPassword(''); onLogin(result.username);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'ارتباط با سرور برقرار نشد.'); }
-    finally { setBusy(false); }
+      const response = await fetch('/api/auth/captcha', {cache:'no-store'});
+      if (!response.ok) throw Error();
+      setChallenge(await response.json());
+    } catch { setError('بارگیری کپچا ناموفق بود. دوباره تلاش کنید.'); }
   }
-  return <main dir="rtl" className="min-h-screen flex items-center justify-center bg-[#FAF9FD] px-4 dark:bg-[#111018]">
-    <form onSubmit={submit} className="w-full max-w-[390px] rounded-3xl border border-[#E5E0F0] bg-white p-8 shadow-xl dark:border-[#332A48] dark:bg-[#1B1728]">
-      <div className="flex items-center gap-3 mb-8"><BrandAvatar size="lg"/><div><h1 className="text-xl font-bold text-[#271842] dark:text-white">چت آرتیکل</h1><p className="text-sm text-[#756A89] dark:text-[#B9AECF]">ورود به فضای نگارش مقاله</p></div></div>
-      <label className="block mb-4 text-sm text-[#403456] dark:text-[#ECE6F7]">نام کاربری<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} className="mt-2 w-full rounded-xl border border-[#DCD4EB] bg-white px-4 py-3 outline-none focus:border-[#7C3AED] dark:border-[#4A3E5F] dark:bg-[#241D33]"/></label>
-      <label className="block mb-5 text-sm text-[#403456] dark:text-[#ECE6F7]">رمز عبور<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} className="mt-2 w-full rounded-xl border border-[#DCD4EB] bg-white px-4 py-3 outline-none focus:border-[#7C3AED] dark:border-[#4A3E5F] dark:bg-[#241D33]"/></label>
-      {error && <p role="alert" className="mb-4 text-sm text-rose-600">{error}</p>}
-      <button disabled={busy} className="w-full rounded-xl bg-[#6D28D9] px-4 py-3 font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-60">{busy ? 'در حال ورود...' : 'ورود'}</button>
-    </form>
+  useEffect(() => { if (mode) void refreshCaptcha(); }, [mode]);
+  function open(next: Mode, nextRole?: Role) { location.href = `/${next}${nextRole ? `?role=${nextRole}` : ''}`; }
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/auth/${mode}`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...form,role,captchaId:challenge?.id})});
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || 'درخواست انجام نشد.');
+      setForm(previous => ({...previous,password:''})); onLogin(result.username);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'ارتباط با سرور برقرار نشد.');
+      void refreshCaptcha();
+    } finally { setBusy(false); }
+  }
+  const update = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(previous => ({...previous,[key]:event.target.value}));
+  if (mode) return <main className="landing auth-page" dir="rtl">
+    <ResearchNetwork/>
+    <header className="landing-header"><div className="landing-container nav-inner"><a className="brand" href="/"><span className="brand-mark"><BookOpenText size={22}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></a><a className="auth-home" href="/">بازگشت به صفحه نخست <ArrowLeft size={17}/></a></div></header>
+    <div className="landing-container auth-layout"><aside className="auth-side"><div className="eyebrow"><BookOpenText size={16}/> فضای پژوهش شما</div><h1>{mode==='login'?'به مسیر پژوهش خود برگردید.':'مسیر علمی بعدی‌تان از اینجا آغاز می‌شود.'}</h1><p>{mode==='login'?'پروژه‌ها و نوشته‌های خود را در یک فضای منظم ادامه دهید.':'حساب پژوهشی خود را بسازید و ابزارهای نگارش و بازبینی علمی را در کنار هم داشته باشید.'}</p><div className="auth-side-list"><span><Check size={17}/> مناسب دانشجویان همه مقاطع</span><span><Check size={17}/> همراه استادان و پژوهشگران</span><span><Check size={17}/> برای مقاله، پایان‌نامه و رساله</span></div></aside><section className="auth-panel" aria-labelledby="auth-title"><div className="auth-heading"><span className="auth-logo"><LockKeyhole size={22}/></span><h2 id="auth-title">{mode==='login'?'ورود به چت آرتیکل':'ساخت حساب کاربری'}</h2><p>{mode==='login'?'به فضای پژوهش خود خوش آمدید.':'مشخصات خود را وارد کنید تا فضای پژوهش شما آماده شود.'}</p></div>
+      {mode==='register' && <div className="role-switch" role="group" aria-label="نوع حساب"><button type="button" className={role==='student'?'active':''} onClick={()=>setRole('student')}><GraduationCap size={18}/> دانشجو</button><button type="button" className={role==='professor'?'active':''} onClick={()=>setRole('professor')}><Users size={18}/> استاد</button></div>}
+      <form onSubmit={submit} className="auth-form">{mode==='register' && <><label>نام و نام خانوادگی<input required autoComplete="name" value={form.fullName} onChange={update('fullName')} placeholder="نام کامل شما"/></label><label>کد ملی<input required inputMode="numeric" pattern="[0-9]{10}" maxLength={10} value={form.nationalId} onChange={update('nationalId')} placeholder="۱۰ رقم" dir="ltr"/></label><label>دانشگاه<input required value={form.university} onChange={update('university')} placeholder="نام دانشگاه"/></label><label>رشته / حوزه تخصصی<input required value={form.field} onChange={update('field')} placeholder="مثلاً مهندسی کامپیوتر"/></label><label>{role==='student'?'مقطع تحصیلی':'مرتبه علمی'}<select required value={form.level} onChange={update('level')}><option value="">انتخاب کنید</option>{(role==='student'?['کاردانی','کارشناسی','کارشناسی ارشد','دکتری حرفه‌ای','دکتری تخصصی']:['مربی','استادیار','دانشیار','استاد تمام','پژوهشگر']).map(item=><option key={item}>{item}</option>)}</select></label></>}
+      <label>نام کاربری<input required autoComplete="username" dir="ltr" minLength={3} maxLength={40} pattern="[a-zA-Z0-9_.-]+" value={form.username} onChange={update('username')} placeholder="username"/></label><label>رمز عبور<input required type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={mode==='login'?1:8} value={form.password} onChange={update('password')} placeholder={mode==='login'?'رمز عبور':'حداقل ۸ نویسه'}/></label><div className="captcha-box"><div><ShieldCheck size={19}/><span>تأیید امنیتی</span><strong dir="ltr">{challenge?.question || 'در حال بارگیری…'}</strong><button type="button" onClick={()=>void refreshCaptcha()} aria-label="کپچای جدید"><RefreshCw size={16}/></button></div><input required inputMode="numeric" value={form.captchaAnswer} onChange={update('captchaAnswer')} placeholder="پاسخ را وارد کنید" aria-label="پاسخ کپچا"/></div>{error && <p className="auth-error" role="alert">{error}</p>}<button className="button button-primary auth-submit" disabled={busy || !challenge}>{busy?'در حال پردازش…':mode==='login'?'ورود به فضای کار':'ساخت حساب و شروع'} <ArrowLeft size={18}/></button></form><p className="auth-toggle">{mode==='login'?'حساب کاربری ندارید؟':'قبلاً ثبت‌نام کرده‌اید؟'} <a href={mode==='login'?'/register':'/login'}>{mode==='login'?'ثبت‌نام کنید':'وارد شوید'}</a></p></section></div>
+  </main>;
+  return <main className="landing" dir="rtl">
+    <header className="landing-header"><div className="landing-container nav-inner">
+      <a className="brand" href="#top" aria-label="چت آرتیکل، صفحه نخست"><span className="brand-mark"><BookOpenText size={22}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></a>
+      <nav className="nav-links" aria-label="ناوبری اصلی"><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="#audience">برای چه کسانی؟</a><a href="#how">چطور کار می‌کند؟</a></nav>
+      <div className="nav-actions"><button className="nav-login" onClick={()=>open('login')}>ورود</button><button className="button button-primary nav-register" onClick={()=>open('register')}>شروع کنید <ArrowLeft size={17}/></button></div>
+    </div></header>
+    <section id="top" className="hero landing-container"><div className="hero-copy"><div className="eyebrow"><BookOpenText size={16}/> فضای پژوهش و نگارش علمی</div><h1>از یک ایده،<br/>تا یک <em>اثر علمی.</em></h1><p>از اولین ایده تا نسخه آماده ارائه، چت آرتیکل کنار دانشجویان و استادان است؛ برای ساختن مسیر پژوهش، نگارش علمی و آماده‌سازی مقاله، پایان‌نامه و رساله.</p><div className="hero-actions"><button className="button button-primary" onClick={()=>open('register')}>شروع مسیر پژوهش <ArrowLeft size={19}/></button><a className="button button-outline" href="#features">آشنایی با قابلیت‌ها <ChevronDown size={18}/></a></div><div className="hero-note"><span className="note-check"><Check size={15}/></span> مناسب همه رشته‌ها و مقاطع دانشگاهی</div></div>
+      <figure className="hero-photo"><div className="photo-label"><span/> میز کار پژوهش شما</div><img src={researchImage} alt="میز پژوهش دانشگاهی با کتاب، دفتر یادداشت، مقاله و نمودار"/><figcaption><BookOpenText size={17}/> هر نوشته، فرصتی برای کشف.<small>مطالعه · نگارش · انتشار</small></figcaption></figure>
+    </section>
+    <section className="trust-strip"><div className="landing-container trust-inner"><span>یک فضای کاری برای مسیرهای پژوهشی گوناگون</span><div><span>مقاله علمی</span><i/><span>مقاله کنفرانسی</span><i/><span>پایان‌نامه و رساله</span><i/><span>پژوهش دانشگاهی</span></div></div></section>
+    <section id="features" className="section landing-container"><div className="section-heading"><span className="section-label">قابلیت‌های سامانه</span><h2>برای فکر کردن، نوشتن و پیش بردن پژوهش</h2><p>ابزارهای کاربردی در یک فضای منظم، متناسب با نیاز واقعی کار علمی.</p></div><div className="feature-grid">{features.map((feature,index)=><article className="feature-card" key={feature.title}><div className={`feature-icon icon-${index}`}><feature.icon size={25}/></div><h3>{feature.title}</h3><p>{feature.text}</p><span className="feature-number">۰{index+1}</span></article>)}</div></section>
+    <section className="showcase-section"><div className="landing-container showcase-grid"><div className="workspace-preview" aria-label="نمونه نمایشی ساختار پروژه"><div className="preview-bar"><BookOpenText size={19}/><b>فضای پژوهش</b><span>نمونه نمایشی</span></div><div className="preview-body"><span className="preview-label">پروژه / مقاله علمی</span><h3>هر بخش، در جای درست.</h3><p>یک مسیر روشن برای شکل دادن به نوشته شما</p><div className="preview-row"><span><Check size={15}/></span><div><b>عنوان و چکیده</b><small>تعریف هدف و خلاصه پژوهش</small></div><span>۰۱</span></div><div className="preview-row"><span><FilePenLine size={16}/></span><div><b>روش و یافته‌ها</b><small>تدوین و بازبینی متن علمی</small></div><span>۰۲</span></div><div className="preview-row"><span><BookOpenText size={16}/></span><div><b>منابع و استنادها</b><small>سامان‌دهی ارجاع‌های پژوهش</small></div><span>۰۳</span></div></div><div className="preview-footer"><ShieldCheck size={15}/> یک فضای متمرکز برای تمام مراحل</div></div><div className="showcase-copy"><span className="section-label">یک فضای کار، چند نوع خروجی</span><h2>کار پژوهشی را از ابتدا تا خروجی نهایی منظم کنید</h2><p>برای هر پروژه، نوع نوشته، سطح علمی و مجله مقصد را مشخص کنید؛ سپس پیش‌نویس را در فضای کار خود بازبینی و اصلاح کنید.</p><ul><li><Check size={17}/> ساختاردهی به مقاله و متن کنفرانسی</li><li><Check size={17}/> نگارش و بازبینی بخش‌های پایان‌نامه و رساله</li><li><Check size={17}/> مدیریت منابع، استنادها و قالب‌های مقاله</li><li><Check size={17}/> دریافت خروجی قابل ویرایش برای ادامه کار</li></ul><a href="/register">ساخت فضای پژوهش <ArrowLeft size={17}/></a></div></div></section>
+    <section className="section landing-container format-section"><div className="section-heading"><span className="section-label">راهنمای کاربرد</span><h2>ابزار مناسب هر خروجی را پیدا کنید</h2><p>نمونه‌ای از مسیرهایی که می‌توانید در سامانه پیش ببرید.</p></div><div className="format-table-wrap"><table className="format-table"><thead><tr><th scope="col">نوع کار</th><th scope="col">نقطه شروع</th><th scope="col">ابزارهای مرتبط</th><th scope="col">خروجی قابل پیگیری</th></tr></thead><tbody><tr><th scope="row">مقاله علمی</th><td>پرسش و طرح پژوهش</td><td>ساختار مقاله، منابع، قالب مجله</td><td>پیش‌نویس و نسخه بازبینی‌شده</td></tr><tr><th scope="row">مقاله کنفرانسی</th><td>چکیده و یافته‌ها</td><td>خلاصه‌سازی، ویرایش و تطبیق قالب</td><td>متن آماده بررسی نهایی</td></tr><tr><th scope="row">پایان‌نامه و رساله</th><td>مسئله، فصل‌ها و روش</td><td>سازمان‌دهی بخش‌ها و بررسی استنادها</td><td>فصل‌های قابل ویرایش و توسعه</td></tr><tr><th scope="row">مقاله استادان</th><td>داده و مجله مقصد</td><td>بازنویسی، سنجش ساختار و منابع</td><td>نسخه متناسب با هدف انتشار</td></tr></tbody></table></div></section>
+    <section className="planner-section"><div className="landing-container planner-grid"><div className="planner-intro"><span className="section-label"><Calculator size={16}/> ابزار برنامه‌ریزی</span><h2>حجم پیش‌نویس خود را تخمین بزنید</h2><p>نوع پروژه و تعداد واژه هدف را وارد کنید تا برآوردی ساده از حجم متن داشته باشید. تعداد صفحه واقعی با قالب، قلم، جدول و تصویر تغییر می‌کند.</p></div><div className="planner-card"><div className="planner-form"><label>نوع پروژه<select value={projectType} onChange={event=>setProjectType(event.target.value)}><option>مقاله علمی</option><option>مقاله کنفرانسی</option><option>پایان‌نامه</option><option>رساله دکتری</option></select></label><label>تعداد واژه هدف<input type="number" inputMode="numeric" min="100" max="200000" value={wordTarget} onChange={event=>setWordTarget(event.target.value)}/></label></div><div className="planner-result" role="status"><span>برآورد تعداد صفحه برای {projectType}</span><strong>{Math.max(0,Math.ceil(Math.min(200000,Number(wordTarget)||0)/300)).toLocaleString('fa-IR')} تا {Math.max(0,Math.ceil(Math.min(200000,Number(wordTarget)||0)/250)).toLocaleString('fa-IR')} صفحه</strong><small>با فرض میانگین ۲۵۰ تا ۳۰۰ واژه در هر صفحه؛ صرفاً برای برنامه‌ریزی اولیه</small></div></div></div></section>
+    <ResearchDirectory/>
+    <section id="audience" className="audience-section"><div className="landing-container audience-inner"><div className="audience-intro"><span className="section-label">برای جامعه دانشگاهی</span><h2>هر جای مسیر علمی که هستید، اینجا برای شماست.</h2><p>ابزارها با هدف و سطح پژوهش شما همراه می‌شوند؛ از تکلیف پژوهشی تا مقاله قابل ارسال.</p></div><div className="audience-cards"><article><span className="audience-icon"><GraduationCap size={25}/></span><h3>دانشجویان</h3><p>در تمام مقاطع و رشته‌ها؛ برای پروژه، مقاله، پایان‌نامه، رساله و تز دکتری.</p><button onClick={()=>open('register','student')}>ثبت‌نام دانشجویی <ArrowLeft size={17}/></button></article><article><span className="audience-icon"><Users size={25}/></span><h3>استادان و پژوهشگران</h3><p>برای توسعه ایده، تدوین مقاله و تنظیم متن متناسب با مجلات و حوزه‌های تخصصی.</p><button onClick={()=>open('register','professor')}>ثبت‌نام استادان <ArrowLeft size={17}/></button></article></div></div></section>
+    <section id="how" className="section landing-container how-section"><div className="section-heading"><span className="section-label">مسیر کار</span><h2>پژوهش را قدم‌به‌قدم پیش ببرید</h2></div><div className="steps">{steps.map((step,index)=><div key={step}><span>۰{index+1}</span><h3>{step}</h3></div>)}</div></section>
+    <ResearchBlog/>
+    <section className="closing landing-container"><div><span><BookOpenText size={17}/> وقت شروع است</span><h2>پژوهش بعدی شما از اینجا آغاز می‌شود.</h2><p>فضای کارتان را بسازید و ایده را به یک مسیر علمی روشن تبدیل کنید.</p></div><button className="button button-light" onClick={()=>open('register')}>ساخت حساب کاربری <ArrowLeft size={18}/></button></section>
+    <footer className="landing-footer landing-container"><div className="brand"><span className="brand-mark"><BookOpenText size={19}/></span><span>چت آرتیکل<small>همراه پژوهش علمی</small></span></div><nav className="footer-links" aria-label="پیوندهای پایین صفحه"><a href="#features">قابلیت‌ها</a><a href="#resources">کتابخانه منابع</a><a href="#blog">وبلاگ</a><a href="/login">ورود</a><a href="/register">ثبت‌نام</a></nav><span>© {new Date().getFullYear()} چت آرتیکل</span></footer>
   </main>;
 }

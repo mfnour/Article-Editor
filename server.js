@@ -92,23 +92,45 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 var database;
 function configureAuth(db) {
   database = db;
+  db.exec("CREATE TABLE IF NOT EXISTS registered_users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, profile TEXT NOT NULL)");
 }
 var digest = (value) => createHash("sha256").update(value).digest("hex");
-var readUsers = () => JSON.parse(readFileSync2(userFile, "utf8"));
+var readUsers = () => JSON.parse(readFileSync2("users", "utf8"));
 var credential = (user) => digest(user.salt + ":" + user.hash);
 var attempts = /* @__PURE__ */ new Map();
-var userFile = "users";
+var challenges = /* @__PURE__ */ new Map();
 var cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").map((part) => part.trim().split("=")));
+function findUser(username) {
+  const registered = database.prepare("SELECT username, salt, hash FROM registered_users WHERE username=?").get(username);
+  if (registered) return registered;
+  try {
+    return readUsers().find((u) => u.username === username);
+  } catch {
+    return void 0;
+  }
+}
+function captcha(_req, res) {
+  for (const [id2, item] of challenges) if (item.expires < Date.now()) challenges.delete(id2);
+  const first = 2 + randomBytes(1)[0] % 8;
+  const second = 1 + randomBytes(1)[0] % 7;
+  const id = randomBytes(24).toString("hex");
+  challenges.set(id, { answer: String(first + second), expires: Date.now() + 5 * 6e4 });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ id, question: `${first} + ${second} = \u061F` });
+}
+function checkCaptcha(body) {
+  const id = String(body?.captchaId || "");
+  const item = challenges.get(id);
+  challenges.delete(id);
+  return !!item && item.expires > Date.now() && String(body?.captchaAnswer || "").trim() === item.answer;
+}
 function currentUser(req) {
   const token = cookies(req).article_session;
   if (!token) return null;
   const session = database.prepare("SELECT * FROM sessions WHERE token_hash=?").get(digest(token));
   if (!session) return null;
-  try {
-    const user = readUsers().find((u) => u.username === session.username);
-    if (Number(session.expires) > Date.now() && user && credential(user) === session.credential) return user.username;
-  } catch {
-  }
+  const user = findUser(session.username);
+  if (Number(session.expires) > Date.now() && user && credential(user) === session.credential) return user.username;
   database.prepare("DELETE FROM sessions WHERE token_hash=?").run(digest(token));
   return null;
 }
@@ -119,6 +141,13 @@ function requireUser(req, res, next) {
   }
   next();
 }
+function openSession(req, res, user) {
+  const token = randomBytes(32).toString("hex");
+  database.prepare("DELETE FROM sessions WHERE expires <= ?").run(Date.now());
+  database.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?)").run(digest(token), user.username, credential(user), Date.now() + 8 * 60 * 6e4);
+  res.setHeader("Set-Cookie", `article_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${req.secure || req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
+  res.json({ username: user.username });
+}
 function login(req, res) {
   const username = String(req.body?.username || "").trim();
   const password = String(req.body?.password || "");
@@ -128,20 +157,18 @@ function login(req, res) {
     res.status(429).json({ error: "\u0686\u0646\u062F \u062F\u0642\u06CC\u0642\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F." });
     return;
   }
-  let valid = false;
-  let fingerprint = "";
-  try {
-    const users = readUsers();
-    const user = users.find((item) => item.username === username);
-    if (user && password.length <= 1024) {
-      const actual = scryptSync(password, Buffer.from(user.salt, "hex"), 64);
-      const expected = Buffer.from(user.hash, "hex");
-      valid = actual.length === expected.length && timingSafeEqual(actual, expected);
-      fingerprint = credential(user);
-    }
-  } catch {
+  if (!checkCaptcha(req.body)) {
+    res.status(400).json({ error: "\u067E\u0627\u0633\u062E \u06A9\u067E\u0686\u0627 \u0646\u0627\u062F\u0631\u0633\u062A \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A." });
+    return;
   }
-  if (!valid) {
+  const user = findUser(username);
+  let valid = false;
+  if (user && password.length <= 1024) {
+    const actual = scryptSync(password, Buffer.from(user.salt, "hex"), 64);
+    const expected = Buffer.from(user.hash, "hex");
+    valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+  if (!valid || !user) {
     attempt.count++;
     if (attempt.count >= 5) {
       attempt.count = 0;
@@ -152,11 +179,31 @@ function login(req, res) {
     return;
   }
   attempts.delete(key);
-  const token = randomBytes(32).toString("hex");
-  database.prepare("DELETE FROM sessions WHERE expires <= ?").run(Date.now());
-  database.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?)").run(digest(token), username, fingerprint, Date.now() + 8 * 60 * 6e4);
-  res.setHeader("Set-Cookie", `article_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${req.secure || req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
-  res.json({ username });
+  openSession(req, res, user);
+}
+function register(req, res) {
+  if (!checkCaptcha(req.body)) {
+    res.status(400).json({ error: "\u067E\u0627\u0633\u062E \u06A9\u067E\u0686\u0627 \u0646\u0627\u062F\u0631\u0633\u062A \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A." });
+    return;
+  }
+  const { role, fullName, username, password, university, field, level, nationalId } = req.body || {};
+  const values = [role, fullName, username, password, university, field, level, nationalId];
+  if (values.some((value) => typeof value !== "string" || !value.trim() || value.length > 160) || !["student", "professor"].includes(role) || password.length < 8 || !/^[a-zA-Z0-9_.-]{3,40}$/.test(username) || !/^\d{10}$/.test(nationalId)) {
+    res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u062B\u0628\u062A\u200C\u0646\u0627\u0645 \u0631\u0627 \u06A9\u0627\u0645\u0644 \u0648 \u0628\u0627 \u0642\u0627\u0644\u0628 \u062F\u0631\u0633\u062A \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F." });
+    return;
+  }
+  if (findUser(username)) {
+    res.status(409).json({ error: "\u0627\u06CC\u0646 \u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0642\u0628\u0644\u0627\u064B \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A." });
+    return;
+  }
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, Buffer.from(salt, "hex"), 64).toString("hex");
+  try {
+    database.prepare("INSERT INTO registered_users (username,salt,hash,profile) VALUES (?,?,?,?)").run(username, salt, hash, JSON.stringify({ role, fullName, university, field, level, nationalId }));
+    openSession(req, res, { username, salt, hash });
+  } catch {
+    res.status(409).json({ error: "\u062B\u0628\u062A\u200C\u0646\u0627\u0645 \u0627\u0646\u062C\u0627\u0645 \u0646\u0634\u062F. \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F." });
+  }
 }
 function logout(req, res) {
   const token = cookies(req).article_session;
@@ -355,6 +402,8 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "26mb" }));
+app.get("/api/auth/captcha", captcha);
+app.post("/api/auth/register", register);
 app.post("/api/auth/login", login);
 app.post("/api/auth/logout", logout);
 app.get("/api/auth/me", (req, res) => {

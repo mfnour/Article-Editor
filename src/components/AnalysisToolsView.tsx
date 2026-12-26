@@ -15,7 +15,7 @@ import {
   Scale,
   SpellCheck,
   Upload,
-  Wand2,
+  FileCheck2,
   XCircle,
 } from 'lucide-react';
 import type { JournalProfile } from '../types';
@@ -788,7 +788,7 @@ export function AnalysisToolsView({
                     onClick={handleApplyOrthographyFix}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#6D28D9] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50 dark:bg-[#7C3AED]"
                   >
-                    <Wand2 className="h-3.5 w-3.5" />
+                    <FileCheck2 className="h-3.5 w-3.5" />
                     <span>
                       {fixedNotice
                         ? 'اعمال شد'

@@ -15,7 +15,7 @@ import {
   PanelLeftOpen,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
+  Settings2,
   Square,
   X,
 } from 'lucide-react';
@@ -407,7 +407,7 @@ export function ChatView({
                     onClick={() => onUpdateConfig({ autoModel: true })}
                     className="inline-flex items-center gap-1 text-[#6D28D9] hover:underline dark:text-[#C4B5FD]"
                   >
-                    <Sparkles className="h-3 w-3" />
+                    <Settings2 className="h-3 w-3" />
                     <span>فعال‌سازی خودکار</span>
                   </button>
                 )}
@@ -529,7 +529,7 @@ export function ChatView({
               onClick={() => setContextOpen((v) => !v)}
               className="hidden items-center gap-1 px-1.5 text-[11.5px] text-[#7A7290] hover:text-[#6D28D9] sm:inline-flex whitespace-nowrap dark:text-[#968FAB]"
             >
-              <Sparkles className="h-3 w-3" />
+              <Settings2 className="h-3 w-3" />
               <span>{enabledSkillsCount} مهارت</span>
             </button>
           )}
@@ -548,7 +548,7 @@ export function ChatView({
               {isAutoMode && (
                 <>
                   <span className="inline-flex items-center gap-1 font-semibold text-[#6D28D9] dark:text-[#C4B5FD]">
-                    <Sparkles className="h-3 w-3" />
+                    <Settings2 className="h-3 w-3" />
                     <span>خودکار</span>
                   </span>
                   <span className="text-[#C7C0D6]" aria-hidden="true">·</span>

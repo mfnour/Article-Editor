@@ -85,7 +85,9 @@ test('HTTP quota uses the authenticated account and survives process restart', {
     await start();
     assert.equal((await api('/api/usage')).status,401);
     async function login(username:string) {
-      const response=await api('/api/auth/login',undefined,{username,password:'testing123'});
+      const challenge=await api('/api/auth/captcha').then(r=>r.json());
+      const parts=challenge.question.match(/\d+/g);
+      const response=await api('/api/auth/login',undefined,{username,password:'testing123',captchaId:challenge.id,captchaAnswer:String(Number(parts[0])+Number(parts[1]))});
       assert.equal(response.status,200);
       return response.headers.get('set-cookie')!.split(';')[0];
     }

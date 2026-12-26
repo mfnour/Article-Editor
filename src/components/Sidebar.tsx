@@ -11,7 +11,7 @@ import {
   Plus,
   Quote,
   Search,
-  Sparkles,
+  BookMarked,
   Sun,
   Trash2,
   X,
@@ -57,7 +57,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof MessageSquare 
   { id: 'chat', label: 'گفت‌وگو', icon: MessageSquare },
   { id: 'libraries', label: 'کتابخانه‌ها', icon: FolderKanban },
   { id: 'journals', label: 'مجلات و قالب‌ها', icon: BookOpen },
-  { id: 'skills', label: 'مهارت‌ها (.md)', icon: Sparkles },
+  { id: 'skills', label: 'مهارت‌ها (.md)', icon: BookMarked },
   { id: 'citations', label: 'ابزارهای ارزیابی', icon: Quote },
   { id: 'usage', label: 'مصرف روزانه', icon: BarChart3 },
 ];
