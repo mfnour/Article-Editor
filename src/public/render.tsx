@@ -19,7 +19,7 @@ export function renderPublicHtml(template: string, path: string) {
   ];
   const structuredData = {
     '@context': 'https://schema.org', '@graph': [
-      { '@type': guide ? 'Article' : 'WebPage', '@id': `${canonical}#page`, url: canonical, name: meta.title, ...(guide ? { headline: meta.title, author: { '@type': 'Organization', name: 'چت آرتیکل' }, articleSection: guide.category } : {}), description: meta.description, inLanguage: 'fa-IR' },
+      { '@type': guide ? 'Article' : 'WebPage', '@id': `${canonical}#page`, url: canonical, name: meta.title, ...(guide ? { headline: meta.title, author: { '@type': 'Organization', name: 'چت آرتیکل' }, articleSection: guide.category, mainEntityOfPage: canonical, ...(guide.source ? { citation: guide.source.url, isBasedOn: guide.source.url } : {}) } : {}), description: meta.description, inLanguage: 'fa-IR' },
       { '@type': 'BreadcrumbList', itemListElement: breadcrumbs },
     ],
   };

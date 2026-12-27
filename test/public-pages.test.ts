@@ -7,7 +7,7 @@ const template = '<html><head><title>Default</title><meta name="description" con
 
 test('every menu destination exposes unique, crawlable content and metadata without JavaScript', () => {
   assert.equal(publicNavigation.length, 6);
-  assert.equal(publicPaths.length, 9);
+  assert.equal(publicPaths.length, publicNavigation.length + guides.length);
   const titles = new Set<string>();
   for (const path of publicPaths) {
     const html = renderPublicHtml(template, path);
@@ -36,5 +36,33 @@ test('each complete blog guide has working contents anchors and an actionable ch
     const data = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]);
     assert.equal(data['@graph'][0]['@type'], 'Article');
     assert.equal(data['@graph'][1].itemListElement.length, 3);
+  }
+});
+
+
+test('blog topics, original guides and source coverage remain discoverable', () => {
+  assert.equal(new Set(guides.map(guide => guide.slug)).size, guides.length);
+  for (const slug of ['scientific-search', 'article-outline', 'reference-management']) {
+    assert.ok(guides.some(guide => guide.slug === slug));
+  }
+  const blog = renderPublicHtml(template, '/blog');
+  for (const guide of guides) {
+    assert.ok(blog.includes(`href="/blog/${guide.slug}"`), guide.slug);
+    for (const slug of guide.relatedSlugs ?? []) {
+      assert.ok(slug !== guide.slug && guides.some(item => item.slug === slug), slug);
+    }
+    if (guide.source) {
+      const html = renderPublicHtml(template, `/blog/${guide.slug}`);
+      assert.ok(html.includes(`href="${guide.source.url}"`), guide.slug);
+      const data = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]);
+      assert.equal(data['@graph'][0].citation, guide.source.url);
+    }
+  }
+  for (const topic of new Set(guides.map(guide => guide.category))) {
+    assert.equal(blog.split(`aria-label="${topic}"`).length - 1, 1, topic);
+  }
+  const anchors = new Set(guides.flatMap(guide => guide.source ? [new URL(guide.source.url).hash] : []));
+  for (const anchor of ['product-overview', 'lifecycle', 'engines', 'paper-analysis', 'literature-review', 'research-gap', 'academic-writing', 'proposal-thesis', 'professor-workspace', 'references', 'data-analysis', 'solutions', 'integrity', 'technology', 'interactive-demo', 'pricing', 'knowledge-center', 'faq']) {
+    assert.ok(anchors.has(`#${anchor}`), anchor);
   }
 });
