@@ -13,6 +13,7 @@ import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { AI_MODELS, DEFAULT_MODEL_ID } from './src/data/defaults';
 import { selectModelForPrompt } from './src/utils/modelRouter';
+import { publicPaths } from './src/public/content';
 
 const appDatabase = openAppDatabase(process.env.APP_DB_PATH || '.runtime/app.sqlite');
 configureAuth(appDatabase);
@@ -416,25 +417,49 @@ app.use((error: any, _req: Request, res: Response, next: express.NextFunction) =
   res.status(status).json({error: status === 413 ? 'حجم درخواست بیش از حد مجاز است.' : status === 400 ? 'ساختار درخواست معتبر نیست.' : 'خطای داخلی سرور.'});
 });
 
-// Mount Vite in dev or serve static dist in production
+// Public content is rendered in the initial HTML for visitors and crawlers.
+const publicOrigin = (req: Request) => {
+  const configured = process.env.SITE_URL;
+  const url = new URL(configured || `${req.protocol}://${req.get('host')}`);
+  return url.origin;
+};
+const xmlEscape = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[character]!));
+app.get('/sitemap.xml', (req, res) => {
+  const origin = xmlEscape(publicOrigin(req));
+  res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', ...publicPaths].map(route => `<url><loc>${origin}${route}</loc></url>`).join('')}</urlset>`);
+});
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /login\nDisallow: /register\nSitemap: ${publicOrigin(req)}/sitemap.xml\n`);
+});
+
 async function startServer() {
   if (!isProd) {
     const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' });
+    app.get(publicPaths, async (req, res, next) => {
+      try {
+        const route = req.path.replace(/\/+$/, '');
+        if (req.path !== route) { res.redirect(301, route + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')); return; }
+        const template = await vite.transformIndexHtml(req.originalUrl, fs.readFileSync('index.html', 'utf8'));
+        const renderer = await vite.ssrLoadModule('/src/public/render.tsx');
+        res.type('html').send(renderer.renderPublicHtml(template, route).replaceAll(renderer.ORIGIN_PLACEHOLDER, renderer.escapeHtml(publicOrigin(req))));
+      } catch (error) { vite.ssrFixStacktrace(error as Error); next(error); }
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
+    app.get(publicPaths, (req, res, next) => {
+      const route = req.path.replace(/\/+$/, '');
+      if (req.path !== route) { res.redirect(301, route + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')); return; }
+      const file = path.join(distPath, route, 'index.html');
+      if (!fs.existsSync(file)) { next(); return; }
+      res.type('html').send(fs.readFileSync(file, 'utf8').replaceAll('__PUBLIC_SITE_ORIGIN__', xmlEscape(publicOrigin(req))));
+    });
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distPath, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build output not found.');
-      }
+      if (fs.existsSync(indexHtml)) res.sendFile(indexHtml);
+      else res.status(404).send('Build output not found.');
     });
   }
 

@@ -1,10 +1,14 @@
-import { createRoot } from 'react-dom/client';
+import { createRoot, hydrateRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import App from './App.tsx';
 import { Login } from './components/Login';
 import { WorkspaceClient, downloadWorkspace } from './utils/storage';
 import type { StoredAppState } from './types';
 import './index.css';
+import './components/landing.css';
+import './public/public.css';
+import { PublicPage } from './public/PublicPages';
+import { pageMeta } from './public/content';
 
 function Entry() {
   const [user, setUser] = useState<string | null>(null);
@@ -44,4 +48,7 @@ function Entry() {
       }}/>
   </>;
 }
-createRoot(document.getElementById('root')!).render(<Entry/>);
+const publicPath = location.pathname.replace(/\/+$/, '') || '/';
+const root = document.getElementById('root')!;
+if (pageMeta[publicPath] && root.hasChildNodes()) hydrateRoot(root, <PublicPage path={publicPath}/>);
+else createRoot(root).render(pageMeta[publicPath] ? <PublicPage path={publicPath}/> : <Entry/>);
